@@ -16,7 +16,8 @@ test('4人: 25,000持ち30,000返し、10-30ウマ・オカ・換算',()=>{
 test('3人・同点入力順・直接ポイントと検証',()=>{
   assert.deepEqual(calculate(defaults(3),es([45000,35000,25000],[1,2,3])).map(e=>e.points),[40,-5,-35]);
   assert.deepEqual(calculate(defaults(),es([25000,25000,25000,25000])).map(e=>e.rank),[1,2,3,4]);
-  assert.deepEqual(calculate({...defaults(),mode:'direct'},es([20.5,5.1,-10,-15.6])).map(e=>e.points),[20.5,5.1,-10,-15.6]);
+  assert.deepEqual(calculate({...defaults(),mode:'direct'},es([20.5,5.1,-10,-15.6]),{legacy:true}).map(e=>e.points),[20.5,5.1,-10,-15.6]);
+  assert.throws(()=>calculate({...defaults(),mode:'direct'},es([20.5,5.1,-10,-15.6])),/整数/);
   assert.throws(()=>calculate(defaults(),es([25000,25000,25000,24900])),/合計/);
   assert.throws(()=>calculate(defaults(),es([25000,25000,25000,25000],[1,1,3,4])),/複数/);
 });
@@ -111,7 +112,7 @@ test('v0.2: member numbers, import transaction, deletion guard, rules, table set
   act('DELETE','/api/rounds/'+round.id,{confirm:'削除',version:1});
   assert.equal(s.state().rounds.length,0);
   round=act('POST','/api/rounds',{tableId,mode:'direct',entries:es([30,10,-10,-30],ids),requestId:'test-v2-round-2'});
-  assert.equal(round.number,2);
+  assert.equal(round.number,1);
   assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM deletion_log').get().n,1);
   act('DELETE','/api/sessions/'+sessionId,{confirm:'削除'});
   assert.equal(s.state().rounds.length,0);assert.equal(s.state().tables.length,0);
@@ -142,7 +143,7 @@ test('v1 existing DB is backed up and internal members remain stable during migr
   assert.equal(store.state().members[0].id,7);
   assert.equal(store.state().members[0].member_no,'0033');
   assert.match(store.state().groups[0].rules_text,/４人打ちルール/);
-  assert.equal(store.db.prepare('PRAGMA user_version').get().user_version,5);
+  assert.equal(store.db.prepare('PRAGMA user_version').get().user_version,6);
   store.close();
   const backup=readdirSync(root).find(n=>n.includes('.pre-v2-'));
   assert.ok(backup,'migration backup exists');
@@ -192,7 +193,7 @@ test('settlement lifecycle, precise amounts, inactive participants and immutable
   const cid=act('POST','clubs',{groupId:gid,name:'Club',config:defaults()}).id;
   const sid=act('POST','sessions',{clubId:cid,date:'2026-12-19'}).id;
   const tid=act('POST','tables',{sessionId:sid,rateOverride:50}).id;
-  const raw={tableId:tid,mode:'direct',entries:es([30.001,9.999,-10,-30],ids.slice(0,4)),requestId:'settlement-round-1'};
+  const raw={tableId:tid,mode:'direct',entries:es([30,10,-10,-30],ids.slice(0,4)),requestId:'settlement-round-1'};
   const rid=act('POST','rounds',raw).id;
   act('PUT','members/'+ids[0],{inactive:true});
   assert.equal(s.state().members[0].inactive,1);
@@ -203,7 +204,7 @@ test('settlement lifecycle, precise amounts, inactive participants and immutable
   act('POST','sessions/'+sid+'/chips',{chips:[{memberId:ids[0],chips:2},{memberId:ids[1],chips:-2}]});
   assert.equal(act('POST','tables/'+tid+'/close').sessionClosed,true);
   let ledger=s.state().sessions[0].settlement;
-  assert.deepEqual(ledger.entries.map(e=>e.amountMilli),[1900050,99950,-500000,-1500000]);
+  assert.deepEqual(ledger.entries.map(e=>e.amountMilli),[1900000,100000,-500000,-1500000]);
   assert.equal(ledger.entries[0].paid,false);
   const payment=(e,extra={})=>act('POST','sessions/'+sid+'/settlement',{memberId:e.memberId,amountMilli:e.amountMilli,version:ledger.version,previousPaidAt:e.paidAt,paid:true,...extra});
   assert.throws(()=>act('POST','sessions/'+sid+'/settlement-close',{version:0,confirm:'精算締め'}),/全参加者/);
@@ -289,4 +290,64 @@ test('rename a registered table without changing number, results, or table rules
   assert.throws(()=>post('tables/'+tid+'/rename',{label:''}),e=>e.status===400);
   post('tables/'+tid+'/close',{});
   assert.throws(()=>post('tables/'+tid+'/rename',{label:'閉鎖後'}),e=>e.status===409);
+});
+
+test('v6 五捨六入・整数PT・トップの端数調整・順位・旧計算の維持',()=>{
+  const raw=es([40000,25600,25500,8900]);
+  const current=calculate(defaults(),raw);
+  assert.deepEqual(current.map(e=>e.points),[60,6,-15,-51]);
+  assert.equal(current.reduce((a,e)=>a+e.points,0),0);
+  assert.deepEqual(current.map(e=>e.rank),[1,2,3,4]);
+  assert.deepEqual(calculate(defaults(),raw,{legacy:true}).map(e=>e.points),[60,5.6,-14.5,-51.1]);
+  assert.deepEqual(calculate(defaults(),es([41900,25500,25600,7000])).map(e=>e.points),[62,-15,6,-53]);
+  const neg=calculate(defaults(),es([60000,25500,15000,-500]));
+  assert.equal(neg.reduce((a,e)=>a+e.points,0),0);
+  assert.ok(neg.every(e=>Number.isInteger(e.points)));
+  const three=calculate(defaults(3),es([55500,25500,24000],[1,2,3]));
+  assert.equal(three.reduce((a,e)=>a+e.points,0),0);
+  assert.ok(three.every(e=>Number.isInteger(e.points)));
+});
+
+test('v6 round deletion closes gaps separately by table; replay numbers and old scores remain stable',async t=>{
+  const {openStore}=await import('../store.mjs');
+  const {DatabaseSync}=await import('node:sqlite');
+  const {readdirSync}=await import('node:fs');
+  const root=mkdtempSync(join(tmpdir(),'otsuki-v6-')),dbPath=join(root,'db.sqlite');
+  let s=openStore(dbPath);
+  t.after(()=>{s.close();rmSync(root,{recursive:true,force:true});});
+  const act=(method,path,b={})=>s.mutate(method,'/api/'+path,b);
+  const gid=act('POST','groups',{name:'Test'}).id;
+  const ids=['A','B','C','D'].map(name=>act('POST','members',{groupId:gid,name}).id);
+  const cid=act('POST','clubs',{groupId:gid,name:'Club',config:defaults()}).id;
+  const sid=act('POST','sessions',{clubId:cid,date:'2026-12-19'}).id;
+  const tid=act('POST','tables',{sessionId:sid}).id;
+  const tid2=act('POST','tables',{sessionId:sid}).id;
+  const body=(i,tableId=tid)=>({tableId,mode:'raw',entries:es([40000,25600,25500,8900],ids),requestId:'v6-round-test-'+i});
+  const a=act('POST','rounds',body(1)),b=act('POST','rounds',body(2)),c=act('POST','rounds',body(3)),d=act('POST','rounds',body(4,tid2));
+  assert.deepEqual([a.number,b.number,c.number,d.number],[1,2,3,1]);
+  // Simulate a v5 database containing these same unrounded raw scores.
+  s.close();
+  const old=new DatabaseSync(dbPath);
+  old.exec('ALTER TABLE rounds DROP COLUMN scoring_version; PRAGMA user_version=5;');old.close();
+  s=openStore(dbPath);
+  assert.ok(readdirSync(root).some(n=>n.includes('.pre-v6-')));
+  assert.deepEqual(s.state().rounds.find(r=>r.id===a.id).entries.map(e=>e.points),[60,5.6,-14.5,-51.1]);
+  act('DELETE','rounds/'+b.id,{confirm:'削除',version:1});
+  const nums=()=>s.state().rounds.filter(r=>r.table_id===tid).map(r=>r.number);
+  assert.deepEqual(nums(),[1,2]);
+  assert.equal(act('POST','rounds',body(3)).number,2);
+  act('DELETE','rounds/'+a.id,{confirm:'削除',version:1});
+  assert.deepEqual(nums(),[1]);
+  assert.equal(act('POST','rounds',body(5)).number,2);
+  assert.deepEqual(nums(),[1,2]);
+  assert.equal(s.state().rounds.find(r=>r.id===d.id).number,1);
+  assert.equal(s.db.prepare('SELECT number FROM rounds WHERE id=?').get(c.id).number,3);
+  assert.throws(()=>act('POST','rounds',{...body(6),mode:'direct',entries:es([30.1,9.9,-10,-30],ids)}),/整数/);
+  act('PUT','rounds/'+c.id,{mode:'raw',version:1,entries:body(3).entries});
+  assert.deepEqual(s.state().rounds.find(r=>r.id===c.id).entries.map(e=>e.points),[60,6,-15,-51]);
+  act('POST','tables/'+tid+'/close');
+  act('POST','tables/'+tid2+'/close');
+  const ledger=s.state().sessions[0].settlement;
+  assert.equal(ledger.blocked,'');
+  assert.deepEqual(ledger.entries.map(e=>e.amountMilli),[9000000,880000,-2225000,-7655000]);
 });

@@ -110,8 +110,17 @@ export function openStore(path) {
     }
     tx(()=>db.exec('ALTER TABLE historical_round_sources ADD COLUMN confirmed_at TEXT; PRAGMA user_version=5;'));
   }
+  // v6: preserve all existing scoring and settlement amounts; new/edited rounds use integer PT.
+  if(get('PRAGMA user_version').user_version<6){
+    if(path!==':memory:'){
+      const backup=path+'.pre-v6-'+new Date().toISOString().replace(/[:.]/g,'-')+'.bak';
+      db.prepare('VACUUM INTO ?').run(backup);
+      console.log('Pre-v6 SQLite backup created:',backup);
+    }
+    tx(()=>db.exec('ALTER TABLE rounds ADD COLUMN scoring_version INTEGER NOT NULL DEFAULT 1; PRAGMA user_version=6;'));
+  }
   // Numbers 0001–0032 are reserved for the supplied historical roster.
-  // Internal identifiers and ordinary display sequences are never reused after deletion.
+  // Internal identifiers and audit sequence numbers are never reused after deletion.
   function seq(key,floor=0){
     const old=get('SELECT value FROM sequence_counters WHERE key=?',key);
     const value=Math.max(old?.value??0,floor)+1;
@@ -182,6 +191,7 @@ export function openStore(path) {
   function tableConfig(session,table){return {...session.config,rate:table.rate_override??session.config.rate};}
   function tableOptions(b){const rate=b.rateOverride??null;invariant(rate===null||(Number.isInteger(rate)&&rate>=0&&rate<=100000),'卓の点数レートは0〜100000円です。');const gameType=b.gameType??'unspecified';invariant(['unspecified','east','east-south'].includes(gameType),'対局形式が不正です。');return {rate,gameType};}
   function nextNumber(table,field,id){return seq('number:'+table+':'+id,get('SELECT COALESCE(MAX(number),0) AS n FROM '+table+' WHERE '+field+'=?',id).n);}
+  function displayRoundNumber(tableId,number){return get("SELECT COUNT(*) AS n FROM rounds WHERE table_id=? AND number<=?",tableId,number).n;}
   function sessionForTable(tableId){
     const table=exists('game_tables',tableId);
     const session=parse(exists('sessions',table.session_id));
@@ -207,17 +217,17 @@ export function openStore(path) {
   }
   function revision(id,version,action){
     const round=exists('rounds',id);
-    run('INSERT INTO revisions(round_id,version,action,payload) VALUES(?,?,?,?)',id,version,action,JSON.stringify({voided:!!round.voided,mode:round.mode,entries:rawEntries(id)}));
+    run('INSERT INTO revisions(round_id,version,action,payload) VALUES(?,?,?,?)',id,version,action,JSON.stringify({voided:!!round.voided,mode:round.mode,scoringVersion:round.scoring_version,entries:rawEntries(id)}));
   }
   function settlementLedger(session){
     const scores=new Map();
     function add(id,milli){scores.set(id,(scores.get(id)??0)+milli);}
-    const rs=all(`SELECT r.id,r.mode,t.rate_override,h.review_reason,h.confirmed_at FROM rounds r JOIN game_tables t ON t.id=r.table_id
+    const rs=all(`SELECT r.id,r.mode,r.scoring_version,t.rate_override,h.review_reason,h.confirmed_at FROM rounds r JOIN game_tables t ON t.id=r.table_id
       LEFT JOIN historical_round_sources h ON h.round_id=r.id WHERE t.session_id=? AND r.voided=0`,session.id);
     const reviewCount=rs.filter(r=>r.review_reason&&!r.confirmed_at).length;
     for(const r of rs.filter(r=>!r.review_reason)){
       const c={...session.config,rate:r.rate_override??session.config.rate,mode:r.mode};
-      for(const e of calculate(c,rawEntries(r.id)))add(e.memberId,e.adjustedRaw*c.rate);
+      for(const e of calculate(c,rawEntries(r.id),{legacy:r.scoring_version===1}))add(e.memberId,e.adjustedRaw*c.rate);
     }
     for(const r of rs.filter(r=>r.review_reason&&r.confirmed_at)){
       for(const e of rawEntries(r.id))add(e.memberId,Math.round(e.score*1000)*(r.rate_override??session.config.rate));
@@ -254,7 +264,7 @@ export function openStore(path) {
       const sessions=all('SELECT * FROM sessions ORDER BY date DESC,number DESC').map(r=>{const s=parse(r);return {...s,settlement:s.closed?settlementLedger(s):null};});
       const tables=all('SELECT * FROM game_tables ORDER BY number');
       const configByTable=new Map(tables.map(t=>[t.id,tableConfig(sessions.find(s=>s.id===t.session_id),t)]));
-      const rounds=all('SELECT r.id,r.table_id,r.number,r.mode,r.version,r.voided,r.created_at,r.updated_at,h.source_ref,h.review_reason,h.confirmed_at FROM rounds r LEFT JOIN historical_round_sources h ON h.round_id=r.id ORDER BY r.number').map(r=>({...r,voided:!!r.voided,entries:r.review_reason?rawEntries(r.id).map(e=>({...e,rank:null,points:e.score,chips:0,totalValue:r.confirmed_at?Math.round(e.score*1000)*configByTable.get(r.table_id).rate/1000:null})):calculate({...configByTable.get(r.table_id),mode:r.mode},rawEntries(r.id))}));
+      const rounds=all('SELECT r.id,r.table_id,ROW_NUMBER() OVER(PARTITION BY r.table_id ORDER BY r.number) AS number,r.scoring_version,r.mode,r.version,r.voided,r.created_at,r.updated_at,h.source_ref,h.review_reason,h.confirmed_at FROM rounds r LEFT JOIN historical_round_sources h ON h.round_id=r.id ORDER BY r.number').map(r=>({...r,voided:!!r.voided,entries:r.review_reason?rawEntries(r.id).map(e=>({...e,rank:null,points:e.score,chips:0,totalValue:r.confirmed_at?Math.round(e.score*1000)*configByTable.get(r.table_id).rate/1000:null})):calculate({...configByTable.get(r.table_id),mode:r.mode},rawEntries(r.id),{legacy:r.scoring_version===1})}));
       const chips=all('SELECT * FROM chip_adjustments ORDER BY member_id'),settings=get('SELECT rank_frame AS rankFrame,rank_group_size AS rankGroupSize FROM app_settings WHERE id=1');
       db.exec('COMMIT');
       return {groups,members,clubs,sessions,tables,rounds,chips,settings:{rankFrame:!!settings.rankFrame,rankGroupSize:settings.rankGroupSize}};
@@ -394,7 +404,7 @@ export function openStore(path) {
           invariant(r&&Array.isArray(r.entries)&&typeof r.sourceRef==='string'&&r.sourceRef.length<=200,'半荘の移行元情報が不正です。');
           const entries=r.entries.map(e=>{const memberId=byNo.get(numberOf(e.memberNo));invariant(memberId,'会員番号 '+e.memberNo+' が会に紐づくグループにありません。',409);attendees.add(memberId);return {memberId,score:e.points};});
           let reviewReason='';
-          try{calculate(config,entries);}catch(err){
+          try{calculate(config,entries,{legacy:true});}catch(err){
             invariant(issues.some(i=>i.kind==='round'&&i.sourceRef===r.sourceRef),'未確認の不整合: '+r.sourceRef+' '+err.message);
             invariant(entries.length>0&&entries.length<=32&&new Set(entries.map(e=>e.memberId)).size===entries.length&&entries.every(e=>typeof e.score==='number'&&Number.isFinite(e.score)&&Math.abs(e.score)<=1000000),'原本の点数を保存できません。');
             reviewReason=err.message;reviewCount++;
@@ -452,11 +462,11 @@ export function openStore(path) {
           if(previous){
             const clean=Array.isArray(b.entries)?b.entries.map(e=>({memberId:e.memberId,score:e.score})):null;
             invariant(previous.table_id===table.id&&previous.mode===b.mode&&JSON.stringify(rawEntries(previous.id))===JSON.stringify(clean),'送信IDが重複しています。更新して確認してください。',409);
-            return {id:previous.id,number:previous.number,duplicate:true};
+            return {id:previous.id,number:displayRoundNumber(table.id,previous.number),duplicate:true};
           }
           const entries=checkedEntries(table.id,b.entries,b.mode),n=nextNumber('rounds','table_id',table.id);
-          const rid=addRow('rounds',['table_id','number','mode','request_id'],[table.id,n,b.mode,b.requestId]);
-          saveEntries(rid,entries);revision(rid,1,'create');return {id:rid,number:n};
+          const rid=addRow('rounds',['table_id','number','mode','request_id','scoring_version'],[table.id,n,b.mode,b.requestId,2]);
+          saveEntries(rid,entries);revision(rid,1,'create');return {id:rid,number:displayRoundNumber(table.id,n)};
         }
       }
       if(method==='PUT'&&id&&!action&&kind==='members'){
@@ -596,7 +606,7 @@ export function openStore(path) {
           invariant(!old.voided,'取消済みの記録は復元してから訂正してください。',409);
           saveEntries(id,checkedEntries(old.table_id,b.entries,b.mode,rawEntries(id).map(e=>e.memberId)));
           run('UPDATE historical_round_sources SET review_reason=?,confirmed_at=NULL WHERE round_id=?','',id);
-          run('UPDATE rounds SET mode=?,version=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',b.mode,v,id);revision(id,v,'edit');return {id,version:v};
+          run('UPDATE rounds SET mode=?,version=?,scoring_version=2,updated_at=CURRENT_TIMESTAMP WHERE id=?',b.mode,v,id);revision(id,v,'edit');return {id,version:v};
         }
         if(method==='POST'&&['void','restore'].includes(action)){
           const voided=action==='void'?1:0;

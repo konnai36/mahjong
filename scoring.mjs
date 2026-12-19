@@ -25,9 +25,9 @@ export function configOf(c) {
     start:int(c.start,1000,100000,'持ち点'), return:int(c.return,1000,100000,'返し点'),
     uma:c.uma.slice(), mode:c.mode};
 }
-// raw: end-of-game scores in actual points. direct: already-adjusted points expressed in 1/1000 units (e.g. +42.3).
+// raw: end-of-game scores in actual points. direct: already-adjusted integer PT. Legacy rounds retain fractional PT.
 // Higher scores rank first; ties use the entered seat order. Top player receives the entire oka.
-export function calculate(config, entries) {
+export function calculate(config, entries, {legacy=false}={}) {
   const c=configOf(config);
   invariant(Array.isArray(entries) && entries.length===c.players,'人数分の点数を入力してください。');
   const clean=entries.map((e,seat)=>{
@@ -37,8 +37,9 @@ export function calculate(config, entries) {
     let raw;
     if(c.mode==='raw') raw=int(value,-1000000,1000000,'素点');
     else {
+      if(!legacy)invariant(Number.isInteger(value),'最終ポイントは整数で入力してください。');
       raw=Math.round(value*1000);
-      invariant(Math.abs(value*1000-raw)<1e-7 && Math.abs(raw)<=1000000,'最終ポイントは小数第3位までです。');
+      invariant(Math.abs(value*1000-raw)<1e-7 && Math.abs(raw)<=1000000,legacy?'最終ポイントは小数第3位まで、絶対値1000以下です。':'最終ポイントは-1000〜1000の整数です。');
     }
     const chips=c.chips?int(e.chips??0,-10000,10000,'チップ増減'):0;
     return {memberId:e.memberId,score:value,raw,chips,seat};
@@ -52,6 +53,15 @@ export function calculate(config, entries) {
   sorted.forEach((e,i)=>{
     e.rank=i+1;
     e.adjustedRaw=c.mode==='raw' ? e.raw-c.return+c.uma[i]*1000+(i===0?c.players*(c.return-c.start):0) : e.raw;
+  });
+  // 五捨六入: 0〜500点は切り下げ、600〜999点は切り上げ（100点刻み）。
+  // Round the non-top players relative to the return score, then give the top
+  // the oka and any rounding remainder so final integer PT always sum to zero.
+  if(!legacy&&c.mode==='raw'){
+    for(const e of sorted.slice(1))e.adjustedRaw=Math.floor((e.adjustedRaw+400)/1000)*1000;
+    sorted[0].adjustedRaw=-sorted.slice(1).reduce((sum,e)=>sum+e.adjustedRaw,0);
+  }
+  sorted.forEach(e=>{
     e.points=e.adjustedRaw/1000;
     e.scoreValue=e.adjustedRaw*c.rate/1000;
     e.chipValue=e.chips*c.chipRate;

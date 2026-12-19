@@ -3,7 +3,7 @@
 - Runtime: Node.js 22.13+ built-in HTTP and SQLite. No dependencies.
 - Maintain the four menus: 成績参照, 成績登録, STATS, 設定. Mobile-first entry.
 - Clubs inherit defaults only when a session is created. Session rule snapshots must never change after any round exists.
-- A club has at most one open session. Table round numbers auto-increment and are never reused. Closing the last table closes the session. Closed rounds cannot be changed until reopening the session/table through settings.
+- A club has at most one open session. Internal table round sequence numbers auto-increment and are never reused; displayed round numbers are contiguous per table after deletion. Closing the last table closes the session. Closed rounds cannot be changed until reopening the session/table through settings.
 - Chips are per participating person and session, independent of table and round. Store cumulative net chips; never double-count round chips.
 - No login per original requirement; all exposed write APIs are accessible. Use input validation, non-destructive correction history, same-origin JSON, and do not store secrets or personal data in Git.
 - Preview branch -> mahjong-preview; main -> mahjong-production. Separate Compose projects, ports and SQLite volumes. Never delete volumes or modify unrelated OMV services.
@@ -25,3 +25,5 @@
 - 移行原本の各人累計が利用者確認済みで、対象の累計PT・換算額がともにゼロの場合のみ「原本確定」可。半荘順位の推測はしない。原本確定分は累計PTと換算額だけに加算し、平均PT・個人半荘数・順位統計は確実な半荘のみ。原本の数値・識別子は保存する。精算締め済み会期は原本確定も不可。
 
 - 卓名は表示時に内部の卓番号を付けず、設定した名前のみ（未設定は英字＋卓）。卓名変更は開いている卓のみ、卓のID・採番・成績・レートを保持する。成績登録は卓選択と半荘入力を最上部へ、入力中は点数合計のみ、続いて会期の合計成績。卓追加・履歴・チップ・締め・ルールは折り畳む。
+
+- v6: 新規・訂正半荘の最終PTは整数。素点は五捨六入、トップで端数調整し合計0。既存半荘と原本取込は従来の計算方式を保持。DB起動時にpre-v6バックアップを作成。
