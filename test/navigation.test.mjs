@@ -199,3 +199,35 @@ test('sign toggle is available on all score and chip inputs; blank, zero and inv
   run("remember('mode','raw');render()");
   assert.equal((app.innerHTML.match(/aria-label="[ABCD]の点数の符号を反転"/g)||[]).length,4);
 });
+
+test('current results display net session chips and inclusive yen totals exactly once',()=>{
+  const {app,run,load}=launch();
+  const old=session(11,1,'2026-10-21',true),live=session(22,2,'2026-12-19',false);
+  const data=fixture([old,live]);
+  data.chips=[
+    {session_id:11,member_id:1,chips:50},{session_id:11,member_id:2,chips:-50},
+    {session_id:22,member_id:1,chips:4},{session_id:22,member_id:2,chips:-4}];
+  load(data);
+  assert.match(app.innerHTML,/チップ<br><small>枚<\/small>/);
+  assert.match(app.innerHTML,/1枚 200円/);
+  const rows=run('summarize(state.rounds.filter(r=>r.table_id===22),state.chips.filter(c=>c.session_id===22))');
+  assert.equal(rows[0].chips,4);
+  assert.equal(rows[0].value,2300); // 30PT × 50 + 4 × 200
+  assert.equal(rows[1].chips,-4);
+  assert.equal(rows[1].value,-300); // 10PT × 50 - 4 × 200
+  assert.equal(rows[2].chips,0);
+  assert.equal(rows.reduce((total,r)=>total+r.value,0),0);
+  assert.match(app.innerHTML,/class="num chip-value"><span class="positive">\+4<\/span>/);
+  assert.match(app.innerHTML,/class="num chip-value"><span class="negative">-4<\/span>/);
+  assert.match(app.innerHTML,/\+2,300円/);
+  assert.match(app.innerHTML,/-300円/);
+  // Other sessions keep their own configured rate.
+  data.sessions[1].config={...defaults(),chipRate:100};
+  load(data);
+  assert.match(app.innerHTML,/1枚 100円/);
+  assert.match(app.innerHTML,/\+1,900円/);
+  data.sessions[1].config={...defaults(),chips:false,chipRate:0};
+  data.chips=data.chips.filter(c=>c.session_id===11);
+  load(data);
+  assert.doesNotMatch(app.innerHTML,/col-chips|chip-value|1枚 100円/);
+});

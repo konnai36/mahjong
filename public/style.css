@@ -67,6 +67,8 @@ textarea{font:inherit;width:100%;max-width:100%;min-width:0;border:1px solid #bd
 .current-score-table .col-rank{width:42px}
 .current-score-table .col-games{width:58px}
 .current-score-table .col-pt{width:92px}
+.current-score-table .col-chips{width:78px}
+.current-score-table th small{font-size:.9em;font-weight:400}
 .current-score-table .col-money{width:120px}
 .current-score-table td,.current-score-table th{padding:8px 6px;min-width:0}
 .current-score-table td.name{overflow-wrap:anywhere}
@@ -80,6 +82,9 @@ textarea{font:inherit;width:100%;max-width:100%;min-width:0;border:1px solid #bd
   .current-score-table .col-games{width:38px}
   .current-score-table .col-pt{width:18%}
   .current-score-table .col-money{width:27%}
+  .current-score-table.with-chips .col-pt{width:17%}
+  .current-score-table .col-chips{width:16%}
+  .current-score-table.with-chips .col-money{width:28%}
   .current-score-table td,.current-score-table th{padding:7px 3px}
   .current-score-table th{font-size:11px}
   .current-score-table .member-id,.current-score-table .chip-count{font-size:10px}

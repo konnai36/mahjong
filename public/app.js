@@ -165,7 +165,9 @@ function tableTabs(){
   return `<div class="table-tabs">${tables().map(t=>`<button class="table-tab ${t.id===tableId&&(view==='entry'||!showAllRecords)?'active':''}" data-table="${t.id}">${esc(labelOf(t))}${t.closed?' · 締め済':''}</button>`).join('')}</div>`;
 }
 function currentScoreTable(rows,c){
-  return rows.length?`<table class="current-score-table"><colgroup><col class="col-rank"><col><col class="col-pt"><col class="col-money"></colgroup><thead><tr><th>順位</th><th>参加者</th><th class="num">合計PT</th><th class="num">合計額</th></tr></thead><tbody>${rows.map((r,i)=>`<tr class="${rankClass(i,rows.length)}"><td>${i+1}</td><td class="name">${esc(memberName(r.memberId))}</td><td class="num score-value">${num(r.points)}</td><td class="num">${num(r.value,3,'円')}</td></tr>`).join('')}</tbody></table>${c.chips?'<p class="summary-note">合計額はチップ込み。</p>':''}`:'<p class="muted">集計対象の半荘がありません。</p>';
+  const chipColumn=c.chips?'<col class="col-chips">':'';
+  const chipHeader=c.chips?'<th class="num" scope="col">チップ<br><small>枚</small></th>':'';
+  return rows.length?`<table class="current-score-table${c.chips?' with-chips':''}"><colgroup><col class="col-rank"><col><col class="col-pt">${chipColumn}<col class="col-money"></colgroup><thead><tr><th scope="col">順位</th><th scope="col">参加者</th><th class="num" scope="col">合計PT</th>${chipHeader}<th class="num" scope="col">合計額</th></tr></thead><tbody>${rows.map((r,i)=>`<tr class="${rankClass(i,rows.length)}"><td>${i+1}</td><td class="name">${esc(memberName(r.memberId))}</td><td class="num score-value">${num(r.points)}</td>${c.chips?`<td class="num chip-value">${num(r.chips,0)}</td>`:''}<td class="num">${num(r.value,3,'円')}</td></tr>`).join('')}</tbody></table>${c.chips?`<p class="summary-note">合計額＝点数分＋チップ（1枚 ${nfmt(c.chipRate,0)}円）。</p>`:''}`:'<p class="muted">集計対象の半荘がありません。</p>';
 }
 function sessionSummary(s){
   const activeRounds=state.rounds.filter(r=>counted(r)&&tables().some(t=>t.id===r.table_id));
