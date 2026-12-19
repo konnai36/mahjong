@@ -134,13 +134,13 @@ test('v1 existing DB is backed up and internal members remain stable during migr
   const root=mkdtempSync(join(tmpdir(),'otsuki-v1-')),dbPath=join(root,'mahjong.db');
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const old=new DatabaseSync(dbPath);
-  old.exec("CREATE TABLE user_groups(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE); CREATE TABLE members(id INTEGER PRIMARY KEY,group_id INTEGER NOT NULL REFERENCES user_groups(id),name TEXT NOT NULL,UNIQUE(group_id,name)); INSERT INTO user_groups VALUES(1,'麻雀2026'); INSERT INTO members VALUES(7,1,'Player A'); PRAGMA user_version=1;");
+  old.exec("CREATE TABLE user_groups(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE); CREATE TABLE members(id INTEGER PRIMARY KEY,group_id INTEGER NOT NULL REFERENCES user_groups(id),name TEXT NOT NULL,UNIQUE(group_id,name)); INSERT INTO user_groups VALUES(1,'麻雀２０２６'); INSERT INTO members VALUES(7,1,'Player A'); PRAGMA user_version=1;");
   old.close();
   const store=openStore(dbPath);
   assert.equal(store.state().members[0].id,7);
   assert.equal(store.state().members[0].member_no,'0033');
   assert.match(store.state().groups[0].rules_text,/４人打ちルール/);
-  assert.equal(store.db.prepare('PRAGMA user_version').get().user_version,2);
+  assert.equal(store.db.prepare('PRAGMA user_version').get().user_version,3);
   store.close();
   const backup=readdirSync(root).find(n=>n.includes('.pre-v2-'));
   assert.ok(backup,'migration backup exists');

@@ -3,6 +3,8 @@ import {createHash} from 'node:crypto';
 import {configOf, calculate, invariant,defaults} from './scoring.mjs';
 import {houseRulesTitle,houseRules} from './rules.mjs';
 
+const isHouseGroup=name=>name.normalize('NFKC').trim()==='麻雀2026';
+
 export function openStore(path) {
   const db=new DatabaseSync(path);
   db.exec(`
@@ -60,12 +62,19 @@ export function openStore(path) {
   tx(()=>{
     if(!all('PRAGMA table_info(user_groups)').some(c=>c.name==='rules_text')){
       db.exec("ALTER TABLE user_groups ADD COLUMN rules_text TEXT NOT NULL DEFAULT ''; ALTER TABLE user_groups ADD COLUMN rules_title TEXT NOT NULL DEFAULT '';");
-      run('UPDATE user_groups SET rules_title=?,rules_text=? WHERE name=?',houseRulesTitle,houseRules,'麻雀2026');
-      // Only update unchanged, old four-player defaults; preserve actual custom/session rules.
-      for(const club of all('SELECT c.id,c.config FROM clubs c JOIN user_groups g ON g.id=c.group_id WHERE g.name=?','麻雀2026')){
-        const c=configOf(JSON.parse(club.config)),oldDefault={...defaults(),chips:false,chipRate:0};
-        if(JSON.stringify(c)===JSON.stringify(configOf(oldDefault)))run('UPDATE clubs SET config=? WHERE id=?',JSON.stringify(defaults()),club.id);
+
+    }
+    // Version 3 also recognizes full-width digits in existing groups.
+    // Only seed once and leave existing user-edited rules and session data unchanged.
+    if(get('PRAGMA user_version').user_version<3){
+      for(const g of all('SELECT * FROM user_groups').filter(g=>isHouseGroup(g.name))){
+        if(!g.rules_title&&!g.rules_text)run('UPDATE user_groups SET rules_title=?,rules_text=? WHERE id=?',houseRulesTitle,houseRules,g.id);
+        for(const club of all('SELECT id,config FROM clubs WHERE group_id=?',g.id)){
+          const c=configOf(JSON.parse(club.config)),oldDefault={...defaults(),chips:false,chipRate:0};
+          if(JSON.stringify(c)===JSON.stringify(configOf(oldDefault)))run('UPDATE clubs SET config=? WHERE id=?',JSON.stringify(defaults()),club.id);
+        }
       }
+      db.exec('PRAGMA user_version=3');
     }
     if(!all('PRAGMA table_info(game_tables)').some(c=>c.name==='rate_override')){
       db.exec("ALTER TABLE game_tables ADD COLUMN rate_override INTEGER; ALTER TABLE game_tables ADD COLUMN game_type TEXT NOT NULL DEFAULT 'unspecified';");
@@ -326,7 +335,7 @@ export function openStore(path) {
       const [,kind,idStr,action]=match,id=idStr?Number(idStr):null;
       if(method==='DELETE'&&id&&!action)return deleteRecord(kind,id,b);
       if(method==='POST'&&!id){
-        if(kind==='groups'){const name=named(b.name);return {id:addRow('user_groups',['name','rules_title','rules_text'],[name,name==='麻雀2026'?houseRulesTitle:'',name==='麻雀2026'?houseRules:''])};}
+        if(kind==='groups'){const name=named(b.name);return {id:addRow('user_groups',['name','rules_title','rules_text'],[name,isHouseGroup(name)?houseRulesTitle:'',isHouseGroup(name)?houseRules:''])};}
         if(kind==='members') return createMember(b.groupId,named(b.name),b.memberNo);
         if(kind==='clubs') {exists('user_groups',b.groupId);return {id:addRow('clubs',['group_id','name','config'],[b.groupId,named(b.name),JSON.stringify(configOf(b.config))])};}
         if(kind==='sessions'){
