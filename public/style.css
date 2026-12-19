@@ -59,3 +59,28 @@ h1,h2,h3,summary,.member-row strong,.tag,.session-item,.table-tab,.round-head b{
 }
 @media(max-width:360px){.brand-mark{display:none}.member-row{grid-template-columns:40px minmax(0,1fr) auto}.metric strong{font-size:16px}.panel{padding:10px}.score-input select,.score-input input{font-size:15px}}
 textarea{font:inherit;width:100%;max-width:100%;min-width:0;border:1px solid #bdcdc4;border-radius:7px;background:white;padding:10px;resize:vertical;line-height:1.6}.rules-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;font-size:14px;padding:8px 1px;color:#293d35}
+
+/* Compact, glanceable scores for current session. Detailed statistics live in STATS. */
+.current-session .panel-head{margin-bottom:8px}
+.current-session .gap{margin-top:10px}
+.current-score-table{table-layout:fixed;white-space:normal}
+.current-score-table .col-rank{width:42px}
+.current-score-table .col-games{width:58px}
+.current-score-table .col-pt{width:92px}
+.current-score-table .col-money{width:120px}
+.current-score-table td,.current-score-table th{padding:8px 6px;min-width:0}
+.current-score-table td.name{overflow-wrap:anywhere}
+.current-score-table .member-id,.current-score-table .chip-count{display:block;font-size:11px;line-height:1.25;color:var(--sub);font-weight:500;white-space:normal}
+.current-score-table .score-value{font-weight:750}
+.current-score-table .num{white-space:normal;overflow-wrap:anywhere}
+.current-details .table-tabs{margin-bottom:0}
+@media(max-width:780px){
+  .current-score-table{font-size:13px}
+  .current-score-table .col-rank{width:30px}
+  .current-score-table .col-games{width:38px}
+  .current-score-table .col-pt{width:18%}
+  .current-score-table .col-money{width:27%}
+  .current-score-table td,.current-score-table th{padding:7px 3px}
+  .current-score-table th{font-size:11px}
+  .current-score-table .member-id,.current-score-table .chip-count{font-size:10px}
+}

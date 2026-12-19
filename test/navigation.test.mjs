@@ -1,0 +1,64 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+import {defaults,calculate} from '../scoring.mjs';
+
+// Execute the actual frontend rendering functions with a small DOM stand-in.
+// Real API/scoring data can be used without booting a browser or writing the DB.
+const script=readFileSync(new URL('../public/app.js',import.meta.url),'utf8')
+  .replace(/^import[^\n]*\n/,'')
+  .replace(/refresh\(\)\.catch\(e=>\{app.textContent=.*?\}\);\s*$/,'');
+function launch(){
+  const app={innerHTML:'',textContent:''};
+  const node={textContent:'',disabled:false,title:''};
+  const context=vm.createContext({
+    defaults,calculate,console,document:{
+      querySelector:s=>s==='#app'?app:s==='#round-form'||s==='#live'?null:node,
+      querySelectorAll:()=>[],addEventListener:()=>{},
+    },setInterval:()=>{},setTimeout:()=>{},clearTimeout:()=>{},
+    fetch:()=>new Promise(()=>{})
+  });
+  vm.runInContext(script,context);
+  const run=x=>vm.runInContext(x,context);
+  return {app,run,load:data=>{context.fixture=data;run('state=fixture;normalize();render();');}};
+}
+const session=(id,number,date,closed)=>({id,number,club_id:1,date,closed,title:'会期'+number,config:defaults()});
+const fixture=(ss)=>({groups:[],members:[1,2,3,4].map(n=>({id:n,group_id:1,name:'選手'+n,member_no:String(n).padStart(4,'0')})),clubs:[{id:1,group_id:1,name:'会'}],sessions:ss,tables:ss.map(s=>({id:s.id,session_id:s.id,number:1,label:'卓'+s.number,closed:s.closed})),rounds:ss.map(s=>({id:s.id,table_id:s.id,number:1,mode:'direct',entries:calculate({...defaults(),mode:'direct'},[30,10,-10,-30].map((score,i)=>({memberId:i+1,score})))})),chips:[],settings:{rankFrame:true,rankGroupSize:4}});
+
+test('current results follow open session first, then most recent, then no session',()=>{
+  const {app,run,load}=launch();
+  const early=session(11,1,'2025-01-01',false),latest=session(22,2,'2026-01-01',true);
+  load(fixture([early,latest]));
+  assert.equal(run('sessionId'),11);
+  assert.match(app.innerHTML,/第1回 · 会期1/);
+  assert.doesNotMatch(app.innerHTML,/第2回|開催回一覧|data-session=/);
+  assert.match(app.innerHTML,/current-score-table/);
+  assert.match(app.innerHTML,/<details class="panel current-details">/);
+  load(fixture([{...early,closed:true},latest]));
+  assert.equal(run('sessionId'),22);
+  assert.match(app.innerHTML,/最終開催回/);
+  assert.doesNotMatch(app.innerHTML,/会期1/);
+  load(fixture([]));
+  assert.equal(run('sessionId'),null);
+  assert.doesNotMatch(app.innerHTML,/class="panel|開催記録がありません|会期を開始/);
+});
+
+test('STATS keeps historical selection and details separate from current results',()=>{
+  const {app,run,load}=launch();
+  load(fixture([session(11,1,'2025-01-01',true),session(22,2,'2026-01-01',false)]));
+  run("setView('ranking')");
+  assert.match(app.innerHTML,/開催回一覧（2回）/);
+  assert.match(app.innerHTML,/data-session="11"/);
+  run('chooseSession(11)');
+  assert.match(app.innerHTML,/rank-session/);
+  assert.match(app.innerHTML,/第1半荘/);
+  assert.match(app.innerHTML,/卓1/);
+  assert.doesNotMatch(app.innerHTML,/卓2/);
+  run("setView('record')");
+  assert.equal(run('sessionId'),22);
+  assert.doesNotMatch(app.innerHTML,/会期1|卓1/);
+  run("setView('ranking')");
+  assert.equal(run('sessionId'),11);
+  assert.match(app.innerHTML,/卓1/);
+});

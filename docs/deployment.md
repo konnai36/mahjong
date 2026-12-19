@@ -7,7 +7,7 @@
 | プレビュー | preview | mahjong-preview | 8897 | mahjong-preview_score_data |
 | 本番 | main | mahjong-production | 8898 | mahjong-production_score_data |
 
-ポートは仮設定。OMVで空きを確認。両環境は同一コードから起動し、データは完全に分離。プレビューには架空データを入力して検証する。本番URLは `https://otsuki.okayu-llc.jp/`。プレビューURL案は `https://otsuki-preview.okayu-llc.jp/`（ホスト名の確定とCloudflare Tunnel/DNS設定は別途）。既存のmahjong Composeプロジェクト・データボリューム名は変更しない。
+ポートは仮設定。OMVで空きを確認。両環境は同一コードから起動し、データは完全に分離。プレビューには架空データを入力して検証する。本番URLは `https://otsuki.okayu-llc.jp/`。プレビューURLは `https://otsuki-preview.okayu-llc.jp/`（Cloudflare Tunnel/DNS設定は現地で実施）。既存のmahjong Composeプロジェクト・データボリューム名は変更しない。既存公開URLがpreview側を指す場合は、[本番切替手順](production-cutover.md) に従い、実データを保全してから接続先を切り替える。
 
 ## 1. 自動デプロイ初回設定
 

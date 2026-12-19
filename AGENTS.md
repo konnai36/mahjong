@@ -15,3 +15,6 @@
 - Member numbers are global unique four-digit strings; reserve 0001–0032 for the historical roster. Keep internal member IDs stable; any remapping must be an explicit same-group roster import. No real workbook or prepared JSON in Git.
 - Group rules: apply the supplied 2025/6/28 house rules to the group 麻雀2026 (including full-width digits), and permit editing. Table score rate and east/east-south type may be set before recording; chip rate is fixed for the session by user decision.
 - Delete only after explicit server-side confirmation text 「削除」. Preserve archive snapshot and numbering counters. Never modify other users/groups outside the selected deletion scope.
+
+- 成績参照: 選択中の会の開催中会期が最優先、なければ最新1会期、未開催なら成績パネルなし。過去全開催回・半荘明細はSTATSから参照する。成績参照の会期選択リストは表示しない。
+- 公開URLは必ずproduction側へ接続し、previewはotsuki-preview.okayu-llc.jpへ分離する。現在の公開側にある実データの移行は docs/production-cutover.md に従い、書込みを停止してバックアップ後に実施。DBを消去・上書きしたりPREVIEW表示のみを隠して切替済みにしてはならない。

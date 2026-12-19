@@ -11,6 +11,7 @@ const files={
   '/style.css':['style.css','text/css; charset=utf-8']
 };
 const pub=fileURLToPath(new URL('./public/',import.meta.url));
+const version=JSON.parse(readFileSync(new URL('./package.json',import.meta.url),'utf8')).version;
 export function createApp({dbPath=':memory:',environment='local'}={}){
   if(dbPath!==':memory:') mkdirSync(dirname(dbPath),{recursive:true});
   const store=openStore(dbPath);
@@ -25,7 +26,7 @@ export function createApp({dbPath=':memory:',environment='local'}={}){
     try{
       const path=new URL(req.url,'http://localhost').pathname;
       if(req.method==='GET'){
-        if(path==='/health') return json(res,200,{ok:store.db.prepare('SELECT 1 as ok').get().ok===1,environment});
+        if(path==='/health') return json(res,200,{ok:store.db.prepare('SELECT 1 as ok').get().ok===1,environment,version});
         if(path==='/api/state') return json(res,200,{...store.state(),environment});
         const match=path.match(/^\/api\/rounds\/(\d+)\/history$/);
         if(match) return json(res,200,store.history(Number(match[1])));

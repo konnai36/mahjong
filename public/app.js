@@ -1,7 +1,7 @@
 import {defaults,calculate} from '/scoring.mjs';
 
 const app=document.querySelector('#app');
-let showAllRecords=true,rankSort='points',rankYear=String(new Date().getFullYear()),statsMember=null;
+let recordDetailsOpen=false,showAllRecords=true,rankSort='points',rankYear=String(new Date().getFullYear()),statsMember=null,statsSessionId=null;
 let state={groups:[],members:[],clubs:[],sessions:[],tables:[],rounds:[],chips:[],settings:{rankFrame:true,rankGroupSize:4}};
 let view='record',clubId=null,sessionId=null,tableId=null,editId=null,scope='all',busy=false,lastDraftId=null,noticeTimer,entryMode=null;
 const byId=(arr,id)=>arr.find(x=>x.id===Number(id));
@@ -11,7 +11,9 @@ const gameTable=()=>byId(state.tables,tableId);
 const memberName=id=>byId(state.members,id)?.name??'不明';
 const memberNo=id=>byId(state.members,id)?.member_no??'----';
 const memberLabel=m=>m.member_no+' '+m.name;
-const sessions=()=>state.sessions.filter(s=>s.club_id===clubId);
+const latestFirst=(a,b)=>b.date.localeCompare(a.date)||b.number-a.number||b.id-a.id;
+const sessions=()=>state.sessions.filter(s=>s.club_id===clubId).sort(latestFirst);
+const preferredSession=ss=>ss.find(s=>!s.closed)??ss[0]??null;
 const tables=()=>state.tables.filter(t=>t.session_id===sessionId);
 const rounds=()=>state.rounds.filter(r=>r.table_id===tableId);
 const members=()=>state.members.filter(m=>m.group_id===club()?.group_id);
@@ -37,27 +39,41 @@ async function api(path,method='GET',data){
   return result;
 }
 function normalize(){
-  if(!club())clubId=state.clubs[0]?.id??null;
-  if(!sessions().some(s=>s.id===sessionId))sessionId=sessions()[0]?.id??null;
+  if(!club())clubId=preferredSession([...state.sessions].sort(latestFirst))?.club_id??state.clubs[0]?.id??null;
+  const ss=sessions();
+  if(view==='record'){
+    const next=preferredSession(ss)?.id??null;
+    if(next!==sessionId){recordDetailsOpen=false;showAllRecords=true;}
+    sessionId=next;
+  }
+  else if(view==='ranking'){
+    if(!ss.some(s=>s.id===statsSessionId))statsSessionId=preferredSession(ss)?.id??null;
+    sessionId=statsSessionId;
+  }else if(view==='entry')sessionId=ss.find(s=>!s.closed)?.id??null;
+  else if(!ss.some(s=>s.id===sessionId))sessionId=preferredSession(ss)?.id??null;
   if(!tables().some(t=>t.id===tableId))tableId=tables()[0]?.id??null;
   if(!rounds().some(r=>r.id===editId))editId=null;
 }
 async function refresh(){state=await api('/api/state');normalize();document.querySelector('#environment').textContent=state.environment==='preview'?'PREVIEW':state.environment==='local'?'LOCAL':'';render();}
 function toast(message){clearTimeout(noticeTimer);document.querySelector('#notice').textContent=message;noticeTimer=setTimeout(()=>document.querySelector('#notice').textContent='',4000);}
-function chooseClub(id){clubId=Number(id);sessionId=view==='entry'?sessions().find(s=>!s.closed)?.id??null:null;tableId=null;editId=null;lastDraftId=null;entryMode=null;normalize();render();}
-function chooseSession(id){showAllRecords=true;sessionId=Number(id);tableId=null;editId=null;lastDraftId=null;entryMode=null;normalize();render();}
+function chooseClub(id){clubId=Number(id);sessionId=null;tableId=null;editId=null;lastDraftId=null;entryMode=null;showAllRecords=true;normalize();render();}
+function chooseSession(id){if(view!=='ranking')return;showAllRecords=true;scope='session';statsSessionId=Number(id);tableId=null;editId=null;lastDraftId=null;entryMode=null;normalize();render();}
 function chooseTable(id){tableId=Number(id);editId=null;lastDraftId=null;entryMode=null;render();}
 function setView(v){
-  if(v==='record')showAllRecords=true;
+  if(v==='record'){
+    showAllRecords=true;recordDetailsOpen=false;
+    if(!sessions().some(s=>!s.closed)&&openSessions().length)clubId=[...openSessions()].sort(latestFirst)[0].club_id;
+  }
   if(v==='entry'){
     const current=sessions().find(s=>!s.closed)??openSessions()[0];
     if(!current){toast('開催中の会期がありません。設定から開始してください。');return;}
     const old=gameTable();clubId=current.club_id;sessionId=current.id;tableId=old&&old.session_id===current.id&&!old.closed?old.id:state.tables.find(t=>t.session_id===current.id&&!t.closed)?.id??null;
   }
   view=v;editId=null;lastDraftId=null;entryMode=null;normalize();render();
+  if(v==='record')refresh().catch(()=>{});
 }
 const options=(arr,value,label)=>arr.map(x=>`<option value="${x.id}"${selected(x.id,value)}>${esc(label(x))}</option>`).join('');
-function clubPicker(){const cs=view==='entry'?state.clubs.filter(c=>openSessions().some(s=>s.club_id===c.id)):state.clubs;return cs.length?`<label>会<select id="club-picker">${options(cs,clubId,c=>c.name)}</select></label>`:'';}
+function clubPicker(){const cs=view==='entry'?state.clubs.filter(c=>openSessions().some(s=>s.club_id===c.id)):state.clubs;return cs.length&&(view!=='record'||cs.length>1)?`<label>会<select id="club-picker">${options(cs,clubId,c=>c.name)}</select></label>`:'';}
 function head(title,subtitle=''){return `<div class="page-head"><div><h1>${title}</h1>${subtitle?`<p class="muted">${subtitle}</p>`:''}</div>${clubPicker()}</div>`;}
 function empty(title,message,action='manage',button='会・メンバーを設定'){return `<div class="panel empty"><h2>${title}</h2><p>${message}</p><button class="primary" data-view="${action}">${button}</button></div>`;}
 function settings(c){
@@ -113,28 +129,34 @@ function renderManage(){
   ${club()?`<section class="panel gap"><h2>過去成績の移行</h2><form class="stack" data-form="history-import"><p class="muted">対象：${esc(club().name)}。名簿取込後、変換済みの過去成績JSONを選びます。要確認半荘は原本の数値で保存し、訂正まで集計対象外です。</p><label>成績JSONファイル<input type="file" name="file" accept=".json,application/json" required></label>${errSlot()}<button class="secondary">内容を確認して取込</button></form></section>`:''}`;
 }
 function sessionPicker(){
-  return `<section class="panel"><div class="panel-head"><h2>開催回</h2><span class="muted">${sessions().length}回</span></div>
-  <div class="session-list">${sessions().map(s=>`<button class="session-item ${s.id===sessionId?'selected':''}" data-session="${s.id}">${esc(titleOf(s))}<span>${esc(s.date)} · ${s.closed?'終了':'開催中'}</span></button>`).join('')||'<p class="muted">開催記録がありません。</p>'}</div></section>`;
+  const ss=scope==='year'?sessions().filter(s=>s.date.startsWith(rankYear+'-')):sessions();
+  return `<details class="panel"><summary>開催回一覧（${ss.length}回）</summary><div class="session-list">${ss.map(s=>`<button class="session-item ${scope==='session'&&s.id===sessionId?'selected':''}" data-session="${s.id}">${esc(titleOf(s))}<span>${esc(s.date)} · ${s.closed?'終了':'開催中'}</span></button>`).join('')}</div></details>`;
 }
 function tableTabs(){
-  return `<div class="table-tabs">${tables().map(t=>`<button class="table-tab ${t.id===tableId&&(view!=='record'||!showAllRecords)?'active':''}" data-table="${t.id}">${esc(labelOf(t))}${t.closed?' · 締め済':''}</button>`).join('')}</div>`;
+  return `<div class="table-tabs">${tables().map(t=>`<button class="table-tab ${t.id===tableId&&(view==='entry'||!showAllRecords)?'active':''}" data-table="${t.id}">${esc(labelOf(t))}${t.closed?' · 締め済':''}</button>`).join('')}</div>`;
+}
+function currentScoreTable(rows,c){
+  return rows.length?`<table class="current-score-table"><colgroup><col class="col-rank"><col><col class="col-games"><col class="col-pt"><col class="col-money"></colgroup><thead><tr><th>順位</th><th>参加者</th><th class="num">半荘</th><th class="num">PT</th><th class="num">換算額</th></tr></thead><tbody>${rows.map((r,i)=>`<tr class="${rankClass(i,rows.length)}"><td>${i+1}</td><td class="name">${esc(memberName(r.memberId))}<small class="member-id">${memberNo(r.memberId)}</small></td><td class="num">${r.count}</td><td class="num score-value">${num(r.points)}</td><td class="num">${num(r.value,3,'円')}${c.chips?`<small class="chip-count">チップ ${signed(r.chips,0)}枚</small>`:''}</td></tr>`).join('')}</tbody></table>`:'<p class="muted">集計対象の半荘がありません。</p>';
 }
 function sessionSummary(s){
   const activeRounds=state.rounds.filter(r=>!r.voided&&!r.review_reason&&tables().some(t=>t.id===r.table_id));
   const rows=summarize(activeRounds,state.chips.filter(c=>c.session_id===s.id));
-  return `<section class="panel"><div class="panel-head"><div><p class="eyebrow">${esc(s.date)}</p><h2>${esc(titleOf(s))} ${status(s)}</h2></div>${s.closed?'':'<button class="primary" data-view="entry">成績登録</button>'}</div>${configTags(s.config)}${viewRules()}
-    ${state.rounds.some(r=>r.review_reason&&tables().some(t=>t.id===r.table_id))?'<p class="alert">原本の要確認記録があります。訂正まで当該半荘を集計から除外します。</p>':''}
-    <div class="metrics"><div class="metric"><span>卓（未締め / 全体）</span><strong>${tables().filter(t=>!t.closed).length} / ${tables().length}</strong></div><div class="metric"><span>半荘</span><strong>${activeRounds.length}</strong></div><div class="metric"><span>参加者</span><strong>${rows.length}</strong></div></div>
-    <div class="panel-head"><h3>開催回の成績</h3><button class="secondary" data-export="session">CSV</button></div>${summaryTable(rows)}
+  return `<section class="panel current-session"><div class="panel-head"><div><p class="eyebrow">${esc(s.date)}${s.closed?' · 最終開催回':''}</p><h2>${esc(titleOf(s))} ${status(s)}</h2></div>${s.closed?'':'<button class="primary" data-view="entry">成績登録</button>'}</div>
+    <p class="muted">卓 ${tables().filter(t=>!t.closed).length}/${tables().length}（未締め/全体） · ${activeRounds.length}半荘 · ${rows.length}人</p>
+    ${state.rounds.some(r=>r.review_reason&&tables().some(t=>t.id===r.table_id))?'<p class="alert gap">要確認の半荘は集計対象外です。</p>':''}
+    <div class="gap">${currentScoreTable(rows,s.config)}</div>
   </section>`;
 }
+function roundRecords(heading=true){
+  const t=gameTable();
+  return `<div class="panel-head">${heading?'<h3>卓別・半荘の記録</h3>':''}${t?'<button class="secondary compact" data-export="rounds">CSV</button>':''}</div><div class="row"><button class="table-tab ${showAllRecords?'active':''}" data-all-tables>全卓</button>${tableTabs()}</div>
+  ${showAllRecords?tables().map(t=>`<div class="gap"><h3>${esc(labelOf(t))} · ${t.closed?'締め済':'記録受付中'}</h3>${state.rounds.filter(r=>r.table_id===t.id).reverse().map(roundCard).join('')||'<p class="muted">まだ記録がありません。</p>'}</div>`).join('')||'<p class="muted">卓がありません。</p>':t?`<p class="muted">${esc(labelOf(t))}　${t.closed?'締め済':'記録受付中'}</p>${rounds().length?[...rounds()].reverse().map(roundCard).join(''):'<p class="muted">まだ記録がありません。</p>'}`:'<p class="muted">卓がありません。</p>'}`;
+}
 function renderRecord(){
-  if(!club())return head('成績参照')+empty('最初の会を作りましょう','設定から会と参加者を登録してください。');
-  const s=session(),t=gameTable();
-  return `${head('成績参照')}<div class="layout"><aside class="column">${sessionPicker()}</aside><div class="column">
-  ${s?sessionSummary(s)+`<section class="panel"><div class="panel-head"><h2>卓別・半荘の記録</h2>${t?'<button class="secondary" data-export="rounds">CSV</button>':''}</div><div class="row"><button class="table-tab ${showAllRecords?'active':''}" data-all-tables>全卓</button></div>${tableTabs()}
-  ${showAllRecords?tables().map(t=>`<div class="gap"><h3>${esc(labelOf(t))} · ${t.closed?'締め済':'記録受付中'}</h3>${state.rounds.filter(r=>r.table_id===t.id).reverse().map(roundCard).join('')||'<p class="muted">まだ記録がありません。</p>'}</div>`).join('')||'<p class="muted">卓がありません。</p>':t?`<p class="muted">${esc(labelOf(t))}　${t.closed?'締め済':'記録受付中'}</p>${rounds().length?[...rounds()].reverse().map(roundCard).join(''):'<p class="muted">まだ記録がありません。</p>'}`:'<p class="muted">卓がありません。</p>'}</section>`:'<section class="panel empty"><h2>開催記録がありません</h2><p>設定から会期を開始してください。</p><button class="primary" data-view="manage">設定</button></section>'}
-  </div></div>`;
+  const s=session();
+  if(!s)return head('成績参照');
+  return `${head('成績参照')}<div class="column">${sessionSummary(s)}`+
+    `<details class="panel current-details"${recordDetailsOpen?' open':''}><summary>卓別・半荘の記録</summary>${roundRecords(false)}</details></div>`;
 }
 function chipForm(s){
   const rs=state.rounds.filter(r=>!r.voided&&!r.review_reason&&tables().some(t=>t.id===r.table_id));
@@ -248,10 +270,10 @@ function renderRanking(){
   const rs=applicableRounds(),rows=sortRanking(summarize(rs,applicableChips()));
   return `${head('STATS')}<div class="column"><section class="panel"><div class="fields"><label>集計対象<select id="scope"><option value="session"${scope==='session'?' selected':''}>開催回別</option><option value="year"${scope==='year'?' selected':''}>年間</option><option value="all"${scope==='all'?' selected':''}>会の全期間</option></select></label>${scope==='session'? `<label>開催回<select id="rank-session">${options(sessions(),sessionId,s=>titleOf(s)+'　'+s.date)}</select></label>`:scope==='year'?`<label>対象年<select id="rank-year">${years.map(y=>`<option value="${y}"${y===rankYear?' selected':''}>${y}年</option>`).join('')}</select></label>`:''}
   <label>ランキング指標<select id="rank-sort">${[['points','累計PT'],['avgPts','平均PT'],['top','トップ率'],['average','平均順位'],['played','半荘数']].map(([k,n])=>`<option value="${k}"${rankSort===k?' selected':''}>${n}</option>`).join('')}</select></label></div><div class="metrics"><div class="metric"><span>半荘</span><strong>${rs.length}</strong></div><div class="metric"><span>参加者</span><strong>${rows.length}</strong></div><div class="metric"><span>成績PT合計</span><strong>${nfmt(rows.reduce((a,r)=>a+r.points,0))}</strong></div></div></section>
-  <section class="panel"><div class="panel-head"><h2>ランキング</h2><button class="secondary compact" data-export="summary">CSV</button></div>${summaryTable(rows,true)}</section>${memberStats(rows)}</div>`;
+  ${scope==='session'?'':sessionPicker()}<section class="panel"><div class="panel-head"><h2>ランキング</h2><button class="secondary compact" data-export="summary">CSV</button></div>${summaryTable(rows,true)}</section>${scope==='session'&&session()?`<section class="panel">${configTags(session().config)}${viewRules()}<div class="gap">${roundRecords()}</div></section>`: ''}${memberStats(rows)}</div>`;
 }
 function render(){
-  if(view==='entry'&&(!session()||session().closed))view='record';
+  if(view==='entry'&&(!session()||session().closed)){view='record';normalize();}
   document.querySelectorAll('.nav button').forEach(b=>{b.classList.toggle('active',b.dataset.view===view);b.setAttribute('aria-current',b.dataset.view===view?'page':'false');});
   const entryTab=document.querySelector('.nav button[data-view=entry]');entryTab.disabled=!openSessions().length;entryTab.title=entryTab.disabled?'開催中の会期がありません':'';
   app.innerHTML=view==='manage'?renderManage():view==='ranking'?renderRanking():view==='entry'?renderEntry():renderRecord();
@@ -331,6 +353,7 @@ document.addEventListener('change',e=>{
   }
   if(el.closest('#round-form'))updateLive();
 });
+document.addEventListener('toggle',e=>{if(e.target.classList?.contains('current-details'))recordDetailsOpen=e.target.open;},true);
 document.addEventListener('input',e=>{if(e.target.closest('#round-form'))updateLive();});
 function csv(rows){
   const cell=v=>{let s=String(v??'');if(typeof v==='string'&&/^[=+\-@\t\r\n]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
@@ -339,7 +362,7 @@ function csv(rows){
 }
 function exportRounds(){
   const rows=[['会','開催回','開催日','卓','半荘','状態','入力方式','会員番号','参加者','入力点','順位','成績PT','点数換算額（円）']];
-  const subset=view==='record'&&showAllRecords?state.rounds.filter(r=>tables().some(t=>t.id===r.table_id)):rounds();
+  const subset=(view==='record'||view==='ranking')&&showAllRecords?state.rounds.filter(r=>tables().some(t=>t.id===r.table_id)):rounds();
   for(const r of subset)for(const e of r.entries)rows.push([club().name,session().number,session().date,byId(state.tables,r.table_id).number,r.number,r.review_reason?'要確認':r.voided?'取消':'有効',r.mode==='raw'?'素点':'最終PT',memberNo(e.memberId),memberName(e.memberId),e.score,e.rank,e.points,e.totalValue]);
   csv(rows);
 }
@@ -356,8 +379,8 @@ document.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b||busy)return;
   if(b.dataset.view)setView(b.dataset.view);
   if(b.dataset.session)chooseSession(b.dataset.session);
-  if(b.dataset.table){showAllRecords=false;chooseTable(b.dataset.table);}
-  if(b.hasAttribute('data-all-tables')){showAllRecords=true;render();}
+  if(b.dataset.table){if(view==='record')recordDetailsOpen=true;showAllRecords=false;chooseTable(b.dataset.table);}
+  if(b.hasAttribute('data-all-tables')){if(view==='record')recordDetailsOpen=true;showAllRecords=true;render();}
   if(b.dataset.edit){editId=Number(b.dataset.edit);entryMode=null;render();document.querySelector('#round-form')?.scrollIntoView({block:'start'});}
   if(b.hasAttribute('data-cancel-edit')){editId=null;entryMode=null;render();}
   if(b.dataset.export==='rounds')exportRounds();
