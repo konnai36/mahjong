@@ -4,6 +4,16 @@ const app=document.querySelector('#app');
 let recordDetailsOpen=false,showAllRecords=true,rankSort='points',rankYear=String(new Date().getFullYear()),statsMember=null,statsSessionId=null;
 let state={groups:[],members:[],clubs:[],sessions:[],tables:[],rounds:[],chips:[],settings:{rankFrame:true,rankGroupSize:4}};
 let view='record',clubId=null,sessionId=null,tableId=null,editId=null,scope='all',busy=false,lastDraftId=null,noticeTimer,entryMode=null;
+// Selection preferences belong to this device, not to the shared score database.
+const preferenceCache=new Map();
+function preference(key){if(preferenceCache.has(key))return preferenceCache.get(key);try{return globalThis.localStorage?.getItem('otsuki:entry:'+key)??null;}catch{return null;}}
+function remember(key,value){preferenceCache.set(key,String(value));try{globalThis.localStorage?.setItem('otsuki:entry:'+key,String(value));}catch{}}
+const preferredMode=()=>preference('mode')==='raw'?'raw':'direct';
+function preferredTable(sid){
+  const available=state.tables.filter(t=>t.session_id===sid);
+  return byId(available,preference('table:'+sid))??available.find(t=>!t.closed)??available[0]??null;
+}
+const rememberTable=()=>{if(view==='entry'&&sessionId&&tableId)remember('table:'+sessionId,tableId);};
 const byId=(arr,id)=>arr.find(x=>x.id===Number(id));
 const club=()=>byId(state.clubs,clubId);
 const session=()=>byId(state.sessions,sessionId);
@@ -15,7 +25,7 @@ const latestFirst=(a,b)=>b.date.localeCompare(a.date)||b.number-a.number||b.id-a
 const sessions=()=>state.sessions.filter(s=>s.club_id===clubId).sort(latestFirst);
 const preferredSession=ss=>ss.find(s=>!s.closed)??ss[0]??null;
 const tables=()=>state.tables.filter(t=>t.session_id===sessionId);
-const rounds=()=>state.rounds.filter(r=>r.table_id===tableId);
+const rounds=()=>state.rounds.filter(r=>r.table_id===tableId).sort((a,b)=>a.number-b.number);
 const counted=r=>!r.voided&&(!r.review_reason||r.confirmed_at);
 const members=()=>state.members.filter(m=>m.group_id===club()?.group_id);
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -62,14 +72,15 @@ function normalize(){
     sessionId=statsSessionId;
   }else if(view==='entry')sessionId=ss.find(s=>!s.closed)?.id??null;
   else if(!ss.some(s=>s.id===sessionId))sessionId=preferredSession(ss)?.id??null;
-  if(!tables().some(t=>t.id===tableId))tableId=tables()[0]?.id??null;
+  if(!tables().some(t=>t.id===tableId))tableId=view==='entry'?preferredTable(sessionId)?.id??null:tables()[0]?.id??null;
+  rememberTable();
   if(!rounds().some(r=>r.id===editId))editId=null;
 }
 async function refresh(){state=await api('/api/state');normalize();document.querySelector('#environment').textContent=state.environment==='preview'?'PREVIEW':state.environment==='local'?'LOCAL':'';render();}
 function toast(message){clearTimeout(noticeTimer);document.querySelector('#notice').textContent=message;noticeTimer=setTimeout(()=>document.querySelector('#notice').textContent='',4000);}
 function chooseClub(id){clubId=Number(id);sessionId=null;tableId=null;editId=null;lastDraftId=null;entryMode=null;showAllRecords=true;normalize();render();}
 function chooseSession(id){if(view!=='ranking')return;showAllRecords=true;scope='session';statsSessionId=Number(id);tableId=null;editId=null;lastDraftId=null;entryMode=null;normalize();render();}
-function chooseTable(id){tableId=Number(id);editId=null;lastDraftId=null;entryMode=null;render();}
+function chooseTable(id){tableId=Number(id);rememberTable();editId=null;lastDraftId=null;entryMode=null;render();}
 function setView(v){
   if(v==='record'){
     showAllRecords=true;recordDetailsOpen=false;
@@ -78,7 +89,7 @@ function setView(v){
   if(v==='entry'){
     const current=sessions().find(s=>!s.closed)??openSessions()[0];
     if(!current){toast('開催中の会期がありません。設定から開始してください。');return;}
-    const old=gameTable();clubId=current.club_id;sessionId=current.id;tableId=old&&old.session_id===current.id&&!old.closed?old.id:state.tables.find(t=>t.session_id===current.id&&!t.closed)?.id??null;
+    clubId=current.club_id;sessionId=current.id;tableId=preferredTable(current.id)?.id??null;
   }
   view=v;editId=null;lastDraftId=null;entryMode=null;normalize();render();
   if(v==='record')refresh().catch(()=>{});
@@ -194,12 +205,16 @@ function chipForm(s){
   if(!s.config.chips||!ids.length)return '';
   return `<p class="muted">会期全体の各参加者のチップ増減累計を入力します（任意）。更新時は累計を上書き。合計0枚。</p><div class="fields">${ids.map(id=>`<label>${esc(memberName(id))}<input name="closing-chip" data-member="${id}" type="number" inputmode="decimal" step="1" min="-10000" max="10000" value="${values.find(c=>c.member_id===id)?.chips??''}" placeholder="0"></label>`).join('')}</div>`;
 }
-function entryTotals(s){
-  const ids=new Set(tables().map(t=>t.id));
-  const rows=summarize(state.rounds.filter(r=>counted(r)&&ids.has(r.table_id)),state.chips.filter(c=>c.session_id===s.id));
-  return `<section class="panel entry-totals"><div class="panel-head"><h2>会期の合計成績</h2><span class="muted">全卓</span></div>
-    ${rows.length?`<table class="compact-totals"><thead><tr><th>参加者</th><th class="num">合計PT</th><th class="num">合計額</th></tr></thead><tbody>${rows.map(r=>`<tr><td class="name">${esc(memberName(r.memberId))}</td><td class="num score-value">${num(r.points)}</td><td class="num">${num(r.value,3,'円')}</td></tr>`).join('')}</tbody></table>`:'<p class="muted">まだ成績がありません。</p>'}
-    ${s.config.chips&&rows.length?'<p class="summary-note">合計額はチップ込み。</p>':''}</section>`;
+function entryHistory(s,t){
+  const rs=rounds(),editable=!s.closed&&!t.closed;
+  return `<section class="panel entry-history"><div class="panel-head"><h2>${esc(labelOf(t))}の半荘履歴</h2><span class="muted">${rs.length}件</span></div>
+    ${rs.length?rs.map(r=>`<article class="entry-round ${r.voided?'voided':''}"><div class="entry-round-head"><strong>第${r.number}半荘</strong>${r.voided?'<span class="tag">取消済</span>':r.review_reason?'<span class="tag">要確認</span>':''}
+    ${editable&&!r.voided?`<button class="secondary compact entry-correct" data-edit="${r.id}">訂正</button>`:''}</div>
+    <div class="entry-round-points">${r.entries.map(e=>`<div class="entry-player"><span>${esc(memberName(e.memberId))}</span><strong>${num(e.points)}</strong></div>`).join('')}</div>
+    <details class="entry-round-operations"><summary>その他の操作</summary><div class="round-actions"><button class="secondary" data-history="${r.id}">変更履歴</button>${editable?(r.voided?`<button class="secondary" data-restore="${r.id}">復元</button>`:`<button class="danger" data-void="${r.id}">取消</button>`)+deleteBtn('rounds',r.id,'第'+r.number+'半荘',r.version):''}</div></details>
+    </article>`).join(''):'<p class="muted">まだ半荘がありません。</p>'}
+    <details class="entry-history-tools"><summary>卓の記録管理</summary><div class="row"><button class="secondary compact" data-export="rounds">CSV</button>${editable?deleteBtn('tables',t.id,labelOf(t)):''}</div></details>
+  </section>`;
 }
 function renderEntry(){
   const s=session(),t=gameTable();
@@ -210,9 +225,9 @@ function renderEntry(){
   ${t&&!t.closed?`<div class="entry-table-heading"><strong>${esc(labelOf(t))}</strong><details class="rename-table"><summary>卓名変更</summary><form class="stack" data-form="table-rename" data-id="${t.id}"><label>卓名<input name="label" maxlength="80" value="${esc(labelOf(t))}" required></label>${errSlot()}<button class="secondary">名前を保存</button></form></details></div>${entryForm(s,t)}`:t?'<p class="alert">この卓は締め済みです。登録できません。</p>':''}
   ${!t?`<form class="stack" data-form="table"><label>卓名<input name="label" maxlength="80" value="${esc(nextTableLabel())}" required></label><details><summary>卓のルール（任意）</summary>${tableOptionsForm()}</details>${errSlot()}<button class="primary">卓を作成</button></form>`:''}
   </section>
-  ${entryTotals(s)}
+  ${t?entryHistory(s,t):''}
   ${t?`<details class="panel"><summary>＋ 卓を追加</summary><form class="stack" data-form="table"><label>卓名<input name="label" maxlength="80" value="${esc(nextTableLabel())}" required></label><details><summary>卓のルール（任意）</summary>${tableOptionsForm()}</details>${errSlot()}<button class="secondary">卓を作成</button></form></details>`:''}
-  ${t?`<details class="panel entry-history"><summary>${esc(labelOf(t))}の半荘記録・訂正（${rounds().length}件）</summary><div class="row"><button class="secondary compact" data-export="rounds">CSV</button>${t.closed?'':deleteBtn('tables',t.id,labelOf(t))}</div>${rounds().length?[...rounds()].reverse().map(roundCard).join(''):'<p class="muted">まだ記録がありません。</p>'}</details>`:''}
+
   ${s.config.chips?`<details class="panel"><summary>会期のチップまとめ入力</summary><form class="stack" data-form="session-chips">${chipForm(s)||'<p class="muted">半荘を登録すると入力できます。</p>'}${errSlot()}<button class="secondary">チップを保存</button></form></details>`:''}
   ${t&&!t.closed?`<details class="panel"><summary>${esc(labelOf(t))}を締める</summary><form class="stack" data-form="close"><p class="alert">最後の卓であればスコア締めとなります。チップを使用する場合は先に会期のチップを保存してください。</p>${errSlot()}<button class="danger">${esc(labelOf(t))}を締める</button></form></details>
   <details class="panel"><summary>卓のルール・設定</summary><div class="tags"><span class="tag">${gameTypeLabel(t)}</span><span class="tag">1,000点 = ${tableRate(s,t)}円</span></div><form class="stack gap" data-form="table-edit" data-id="${t.id}"><label>卓名<input name="label" maxlength="80" value="${esc(labelOf(t))}" required></label>${tableOptionsForm(t)}${errSlot()}<button class="secondary">卓の設定を保存</button></form><div class="gap">${configTags(s.config)}</div>${viewRules()}</details>`:''}
@@ -224,8 +239,8 @@ function entryForm(s,t){
   if(allowed.length<s.config.players) return `<p class="alert">${s.config.players}人以上の有効なメンバーが必要です。</p><button class="link" data-view="manage">メンバーを設定 →</button>`;
   const previous=[...rounds()].reverse().find(r=>!r.voided&&!r.review_reason);
   const source=target?.entries??previous?.entries??[];
-  const count=s.config.players,mode=entryMode??target?.mode??s.config.mode,chips=false;
-  const rows=Array.from({length:count},(_,i)=>`<div class="score-input ${chips?'chipped':''}"><span class="seat">${'ABCD'[i]}</span><label><span>参加者</span><select name="member" required><option value="">選択</option>${options(allowed,source[i]?.memberId,m=>memberLabel(m)+(m.inactive?'（無効・既存記録）':''))}</select></label><label><span>${mode==='raw'?'素点':'最終PT'}</span><input name="score" aria-label="${'ABCD'[i]}の点数" type="number" inputmode="decimal" step="1" min="-1000000" max="1000000" value="${target?target.entries[i]?.score??'':''}" placeholder="${mode==='raw'?'25000':'0'}" required></label>${chips?`<label><span>チップ増減</span><input name="chip" type="number" inputmode="decimal" step="1" min="-10000" max="10000" value="${target?target.entries[i]?.chips??'':''}" placeholder="任意"></label>`:''}</div>`).join('');
+  const count=s.config.players,mode=entryMode??target?.mode??preferredMode(),chips=false;
+  const rows=Array.from({length:count},(_,i)=>`<div class="score-input ${chips?'chipped':''}"><span class="seat">${'ABCD'[i]}</span><label><span>参加者</span><select name="member" required><option value="">選択</option>${options(allowed,source[i]?.memberId,m=>memberLabel(m)+(m.inactive?'（無効・既存記録）':''))}</select></label><label><span>${mode==='raw'?'素点':'最終PT'}</span><input name="score" aria-label="${'ABCD'[i]}の点数" type="number" inputmode="decimal" step="1" min="-1000000" max="1000000" value="${target?target.entries[i]?.score??'':''}" placeholder="${mode==='raw'?'25000':'0'}"${count===4&&i===3?'':' required'}></label>${chips?`<label><span>チップ増減</span><input name="chip" type="number" inputmode="decimal" step="1" min="-10000" max="10000" value="${target?target.entries[i]?.chips??'':''}" placeholder="任意"></label>`:''}</div>`).join('');
   return `<form data-form="round" class="stack" id="round-form"><div class="panel-head"><h3>${target?`第${target.number}半荘の訂正`:`第${(rounds().at(-1)?.number??0)+1}半荘を入力`}</h3>${target?'<button class="secondary" type="button" data-cancel-edit>取消</button>':''}</div>
     <label>入力方式<select id="round-mode"><option value="raw"${mode==='raw'?' selected':''}>終了時の素点</option><option value="direct"${mode==='direct'?' selected':''}>最終ポイント</option></select></label>
     <p class="muted">${mode==='raw'?'五捨六入で整数PTに換算（端数はトップで調整）':'最終PTは整数のみ'}</p>
@@ -234,9 +249,20 @@ function entryForm(s,t){
     ${errSlot()}
     <button class="primary wide" type="submit">${target?'訂正を保存':'半荘を保存'}</button></form>`;
 }
-function getEntries(form){
-  const d=new FormData(form),ids=d.getAll('member'),scores=d.getAll('score'),chips=d.getAll('chip');
-  return ids.map((id,i)=>({memberId:Number(id),score:scores[i]===''?null:Number(scores[i]),chips:chips.length?Number(chips[i]||0):0}));
+// Only the fourth score can be inferred, and only when its field is blank.
+function fourthScore(scores,config,mode){
+  if(config.players!==4||scores.length!==4||scores[3]!==null)return null;
+  const limit=mode==='raw'?1000000:1000;
+  if(!scores.slice(0,3).every(n=>Number.isInteger(n)&&Math.abs(n)<=limit))return null;
+  const target=mode==='raw'?config.start*4:0;
+  return target-scores.slice(0,3).reduce((a,n)=>a+n,0);
+}
+function readRound(form,config,mode){
+  const d=new FormData(form),ids=d.getAll('member'),fields=[...form.querySelectorAll('[name=score]')];
+  const scores=d.getAll('score').map((v,i)=>fields[i]?.validity?.badInput?NaN:v===''?null:Number(v));
+  const auto=fourthScore(scores,config,mode);
+  if(auto!==null)scores[3]=auto;
+  return {auto,entries:ids.map((id,i)=>({memberId:Number(id),score:scores[i],chips:0}))};
 }
 function resultTable(entries,config){
   return `<div class="table-scroll"><table class="mobile-rows result-table"><thead><tr><th>順位</th><th>参加者</th><th class="num">${config.mode==='raw'?'素点':'入力PT'}</th><th class="num">成績PT</th><th class="num">換算額</th></tr></thead><tbody>${[...entries].sort((a,b)=>a.rank-b.rank).map(e=>`<tr><td data-label="順位"><span class="rank ${e.rank===1?'first':''}">${e.rank}</span></td><td class="name" data-label="参加者"><small>${memberNo(e.memberId)}</small> ${esc(memberName(e.memberId))}</td><td class="num" data-label="${config.mode==='raw'?'素点':'入力PT'}">${nfmt(e.score)}</td><td class="num" data-label="成績PT">${num(e.points)}</td><td class="num" data-label="換算額">${num(e.totalValue,3,'円')}</td></tr>`).join('')}</tbody></table></div>`;
@@ -251,9 +277,11 @@ function roundCard(r){
 function updateLive(){
   const form=document.querySelector('#round-form'),out=document.querySelector('#live');
   if(!form||!out)return;
-  const entries=getEntries(form),c={...session().config,rate:tableRate(session(),gameTable()),mode:document.querySelector('#round-mode').value};
+  const c={...session().config,rate:tableRate(session(),gameTable()),mode:document.querySelector('#round-mode').value};
+  const {auto,entries}=readRound(form,c,c.mode),fourth=form.querySelectorAll('[name=score]')[3];
+  if(fourth){fourth.placeholder=auto===null?(c.mode==='raw'?'25000':'0'):String(auto);fourth.classList.toggle('auto-score',auto!==null);}
   const total=entries.reduce((a,e)=>a+(e.score??0),0),target=c.mode==='raw'?c.start*c.players:0;
-  const summary=`<div class="row spread"><span class="small">点数合計 <strong>${nfmt(total)} / ${nfmt(target)}</strong></span><span class="${Math.abs(total-target)<1e-6?'good':'muted'}">${Math.abs(total-target)<1e-6?'一致':'差 '+signed(total-target)}</span></div>`;
+  const summary=`<div class="row spread"><span class="small">点数合計 <strong>${nfmt(total)} / ${nfmt(target)}</strong></span><span class="${Math.abs(total-target)<1e-6?'good':'muted'}">${Math.abs(total-target)<1e-6?'一致':'差 '+signed(total-target)}</span></div>${auto!==null?`<p class="auto-score-note">Dを自動計算：<strong>${signed(auto)}</strong></p>`:' '}`;
   if(entries.some(e=>e.memberId===0||e.score===null)){out.innerHTML=summary;return;}
   try{calculate(c,entries);out.innerHTML=summary;}
   catch(e){out.innerHTML=summary+`<p class="error">${esc(e.message)}</p>`;}
@@ -353,7 +381,8 @@ document.addEventListener('submit',async e=>{
     if(kind==='table-edit')result=await api('/api/tables/'+id,'PUT',{label:d.get('label'),...tableOptionsData(d)});
     if(kind==='group-rules')result=await api('/api/groups/'+id,'PUT',{name:d.get('name'),rulesTitle:d.get('rulesTitle'),rulesText:d.get('rulesText')});
     if(kind==='round'){
-      const entries=getEntries(f),mode=document.querySelector('#round-mode').value;calculate({...session().config,rate:tableRate(session(),gameTable()),mode},entries);
+      const mode=document.querySelector('#round-mode').value,c={...session().config,rate:tableRate(session(),gameTable()),mode};
+      const {entries}=readRound(f,c,mode);calculate(c,entries);
       if(editId){const r=byId(rounds(),editId);result=await api('/api/rounds/'+r.id,'PUT',{entries,mode,version:r.version});}
       else{lastDraftId??=requestId();result=await api('/api/rounds','POST',{tableId,entries,mode,requestId:lastDraftId});}
       editId=null;entryMode=null;
@@ -396,7 +425,7 @@ document.addEventListener('change',e=>{
   if(el.id==='stats-member'){statsMember=Number(el.value);render();}
   if(el.id==='round-mode'){
     const form=document.querySelector('#round-form'),d=new FormData(form),ids=d.getAll('member'),chips=d.getAll('chip');
-    entryMode=el.value;render();
+    entryMode=el.value;remember('mode',el.value);render();
     document.querySelectorAll('#round-form [name=member]').forEach((x,i)=>x.value=ids[i]);
     document.querySelectorAll('#round-form [name=score]').forEach(x=>x.value='');
     document.querySelectorAll('#round-form [name=chip]').forEach((x,i)=>x.value=chips[i]??'');

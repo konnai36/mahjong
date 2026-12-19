@@ -9,11 +9,14 @@ import {defaults,calculate} from '../scoring.mjs';
 const script=readFileSync(new URL('../public/app.js',import.meta.url),'utf8')
   .replace(/^import[^\n]*\n/,'')
   .replace(/refresh\(\)\.catch\(e=>\{app.textContent=.*?\}\);\s*$/,'');
-function launch(){
+function launch(storage=new Map()){
   const app={innerHTML:'',textContent:''};
   const node={textContent:'',disabled:false,title:''};
   const context=vm.createContext({
-    defaults,calculate,console,document:{
+    defaults,calculate,console,
+    localStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)},
+    FormData:class{constructor(form){this.form=form;}getAll(name){return this.form.values[name]??[];}},
+    document:{
       querySelector:s=>s==='#app'?app:s==='#round-form'||s==='#live'?null:node,
       querySelectorAll:()=>[],addEventListener:()=>{},
     },setInterval:()=>{},setTimeout:()=>{},clearTimeout:()=>{},
@@ -97,7 +100,7 @@ test('source-confirmed irregular rows contribute cumulative scores but not inven
   assert.equal(run('summarize(applicableRounds())[0].first'),1);
 });
 
-test('table names are independent of internal numbers; entry and current totals appear before secondary details',()=>{
+test('table names are independent of internal numbers; entry and table history appear before secondary details',()=>{
   const {app,run,load}=launch();
   const data=fixture([session(11,1,'2026-12-19',false)]);
   data.tables[0].number=4;data.tables[0].label='A卓';
@@ -108,12 +111,64 @@ test('table names are independent of internal numbers; entry and current totals 
   assert.doesNotMatch(app.innerHTML,/4卓|5卓/);
   assert.match(app.innerHTML,/data-form="table-rename"/);
   const at=x=>app.innerHTML.indexOf(x);
-  assert.ok(at('id="round-form"')<at('会期の合計成績'));
-  assert.ok(at('会期の合計成績')<at('半荘記録・訂正'));
+  assert.ok(at('id="round-form"')<at('A卓の半荘履歴'));
+  assert.ok(at('A卓の半荘履歴')<at('＋ 卓を追加'));
   assert.ok(at('id="live"')<at('class="score-input'));
-  assert.match(app.innerHTML,/合計PT/);
+  assert.doesNotMatch(app.innerHTML,/合計PT|会期の合計成績|合計額/);
+  assert.match(app.innerHTML,/entry-round-points/);
   assert.equal(run('nextTableLabel()'),'B卓');
   run("setView('record')");
   assert.match(app.innerHTML,/合計PT/);
   assert.doesNotMatch(app.innerHTML,/<th class="num">半荘<\/th>/);
+});
+
+test('entry displays only selected-table final points chronologically; last mode and table survive navigation and reload',()=>{
+  const storage=new Map();
+  let ui=launch(storage);
+  const data=fixture([session(11,1,'2026-12-19',false)]);
+  data.tables.push({id:88,session_id:11,number:2,label:'南卓',closed:false});
+  const pts=values=>calculate({...defaults(),mode:'direct'},values.map((score,i)=>({memberId:i+1,score})));
+  data.rounds.push({id:101,table_id:88,number:2,mode:'direct',entries:pts([81,9,-30,-60])},{id:102,table_id:88,number:1,mode:'direct',entries:pts([72,8,-20,-60])});
+  ui.load(data);ui.run("setView('entry')");
+  assert.match(ui.app.innerHTML,/<option value="direct" selected>最終ポイント/);
+  assert.match(ui.app.innerHTML,/第1半荘/);
+  assert.doesNotMatch(ui.app.innerHTML,/data-edit="101"|data-edit="102"/);
+  ui.run('chooseTable(88)');
+  const html=ui.app.innerHTML;
+  assert.match(html,/南卓の半荘履歴/);
+  assert.ok(html.indexOf('data-edit="102"')<html.indexOf('data-edit="101"'));
+  assert.doesNotMatch(html,/data-edit="11"|合計額|合計PT/);
+  assert.match(html,/\+72/);assert.match(html,/\+81/);
+  ui.run("remember('mode','raw');setView('record');chooseTable(11);setView('ranking');setView('entry')");
+  assert.equal(ui.run('tableId'),88);
+  assert.match(ui.app.innerHTML,/<option value="raw" selected>終了時の素点/);
+  ui=launch(storage);ui.load(data);ui.run("setView('entry')");
+  assert.equal(ui.run('tableId'),88);
+  assert.match(ui.app.innerHTML,/<option value="raw" selected>終了時の素点/);
+  // Editing a points round must retain the originally recorded input mode.
+  ui.run('editId=102;render()');
+  assert.match(ui.app.innerHTML,/<option value="direct" selected>最終ポイント/);
+  // A remembered table from another session/deleted table is not selected.
+  ui.load({...data,tables:data.tables.slice(0,1),rounds:data.rounds.slice(0,1)});
+  assert.equal(ui.run('tableId'),11);
+});
+
+test('only a blank D score is filled, with a matching total; manual D and three-player scores never change',()=>{
+  const {run}=launch();
+  assert.equal(run("fourthScore([30,10,-15,null],defaults(),'direct')"),-25);
+  assert.equal(run("fourthScore([40000,30000,20000,null],defaults(),'raw')"),10000);
+  assert.equal(run("fourthScore([30,10,-40,null],defaults(),'direct')"),0);
+  assert.equal(run("fourthScore([30,10,-15,0],defaults(),'direct')"),null);
+  assert.equal(run("fourthScore([30,10,-15,-26],defaults(),'direct')"),null);
+  assert.equal(run("fourthScore([30,null,-15,null],defaults(),'direct')"),null);
+  assert.equal(run("fourthScore([30.1,10,-15,null],defaults(),'direct')"),null);
+  assert.equal(run("fourthScore([30,10,-15,NaN],defaults(),'direct')"),null);
+  assert.equal(run("fourthScore([30,10,null],defaults(3),'direct')"),null);
+  const form=(scores,bad=false)=>`({values:{member:['1','2','3','4'],score:${JSON.stringify(scores)}},querySelectorAll:()=>[0,1,2,3].map(i=>({validity:{badInput:i===3&&${bad}}}))})`;
+  const actual=(scores,bad=false)=>JSON.parse(run(`JSON.stringify(readRound(${form(scores,bad)},defaults(),'direct'))`));
+  assert.deepEqual(actual(['30','10','-15','']).entries.map(e=>e.score),[30,10,-15,-25]);
+  assert.deepEqual(actual(['30','10','-15','0']).entries.map(e=>e.score),[30,10,-15,0]);
+  assert.equal(actual(['30','10','-15',''],true).auto,null);
+  // While D stays blank, changed A/B/C values produce the newly calculated D.
+  assert.equal(actual(['31','10','-15','']).entries[3].score,-26);
 });
