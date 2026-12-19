@@ -4,9 +4,9 @@ set -Eeuo pipefail
 umask 077
 kind="${1:-}"
 case "$kind" in
-  preview) branch=preview; project=mahjong-preview;;
+  preview) echo "Preview deployments are retired; preserve legacy DB for reconciliation." >&2; exit 2;;
   production) branch=main; project=mahjong-production;;
-  *) echo "Usage: $0 preview|production" >&2; exit 2;;
+  *) echo "Usage: $0 production" >&2; exit 2;;
 esac
 root="/var/lib/mahjong-deploy/$kind"
 envfile="/etc/mahjong/$kind.env"

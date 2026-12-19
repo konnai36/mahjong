@@ -1,9 +1,9 @@
 name: Test
 on:
   push:
-    branches: [main, preview]
+    branches: [main]
   pull_request:
-    branches: [main, preview]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,7 +17,8 @@ jobs:
           node-version: '22'
       - run: npm test
       - run: node --check public/app.js
-      - run: bash -n ops/omv-deploy.sh
+      - run: bash -n ops/omv-deploy.sh && bash -n ops/omv-audit.sh
+      - run: python3 -m py_compile ops/compare-databases.py
       - run: docker build -t mahjong-ci .
       - run: |
           docker run -d --name mahjong-ci -p 127.0.0.1:3000:3000 -e APP_ENV=ci mahjong-ci
