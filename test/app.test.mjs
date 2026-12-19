@@ -146,3 +146,37 @@ test('v1 existing DB is backed up and internal members remain stable during migr
   assert.ok(backup,'migration backup exists');
   const check=new DatabaseSync(join(root,backup));assert.equal(check.prepare('SELECT id FROM members').get().id,7);check.close();
 });
+
+test('complete history preserves anomalous source rounds for review and later sessions',async t=>{
+  const {openStore}=await import('../store.mjs');
+  const s=openStore(':memory:');t.after(()=>s.close());
+  const post=(path,b)=>s.mutate('POST',path,b);
+  const groupId=post('/api/groups',{name:'麻雀２０２６'}).id;
+  const roster=Array.from({length:5},(_,i)=>({memberNo:String(i+1).padStart(4,'0'),name:'Player '+(i+1)}));
+  post('/api/import/roster',{groupId,members:roster,confirm:'取込'});
+  const clubId=post('/api/clubs',{groupId,name:'Historical',config:defaults()}).id;
+  const current=post('/api/sessions',{clubId,date:'2026-12-19'}).id;
+  const entry=(scores)=>scores.map((points,i)=>({memberNo:roster[i].memberNo,points}));
+  const session={sourceKey:'complete-fixture',number:1,date:'2025-01-25',title:'Historical',config:{...defaults(),mode:'direct'},tables:[{rounds:[
+    {sourceRef:'A1',entries:entry([30,10,-10,-30])},
+    {sourceRef:'A2',entries:entry([25,15,5,-20,-65])},
+    {sourceRef:'A3',entries:entry([30,10,-10])}
+  ]}],chips:[]};
+  const data={clubId,sessions:[],heldSessions:[{session,issues:[{kind:'round',sourceRef:'A2'},{kind:'round',sourceRef:'A3'}]}],renumberExisting:true};
+  // A file can contain only held sessions (when importing remaining history).
+  data.sessions=[{...session,sourceKey:'other',number:2,date:'2025-02-25',tables:[{rounds:[session.tables[0].rounds[0]]}]}];
+  const dry=post('/api/import/history',{...data,dryRun:true});
+  assert.equal(dry.reviewCount,2);assert.equal(dry.renumbered,1);
+  assert.equal(s.state().sessions.length,1);
+  const result=post('/api/import/history',{...data,confirm:'取込'});
+  assert.equal(result.roundCount,4);assert.equal(s.state().sessions.find(x=>x.id===current).number,3);
+  let review=s.state().rounds.find(r=>r.source_ref==='A2');
+  assert.equal(review.entries.length,5);assert.equal(review.entries[4].score,-65);assert.ok(review.review_reason);
+  assert.equal(post('/api/import/history',{...data,confirm:'取込'}).skipped,2);
+  post('/api/sessions/'+current+'/close',{});
+  const old=s.state().sessions.find(x=>x.number===1);
+  post('/api/sessions/'+old.id+'/reopen',{});
+  s.mutate('PUT','/api/rounds/'+review.id,{mode:'direct',version:1,entries:es([30,10,-10,-30],s.state().members.slice(0,4).map(m=>m.id))});
+  review=s.state().rounds.find(r=>r.id===review.id);assert.equal(review.review_reason,'');
+  assert.equal(s.history(review.id).at(-1).payload.entries.length,5);
+});

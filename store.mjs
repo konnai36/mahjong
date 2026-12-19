@@ -59,6 +59,11 @@ export function openStore(path) {
         PRAGMA user_version=2;`);
     });
   }
+  if(path!==':memory:'&&get('PRAGMA user_version').user_version>=3&&!all('PRAGMA table_info(historical_round_sources)').some(c=>c.name==='review_reason')){
+    const backup=path+'.pre-history-review-'+new Date().toISOString().replace(/[:.]/g,'-')+'.bak';
+    db.prepare('VACUUM INTO ?').run(backup);
+    console.log('Pre-history SQLite backup created:',backup);
+  }
   tx(()=>{
     if(!all('PRAGMA table_info(user_groups)').some(c=>c.name==='rules_text')){
       db.exec("ALTER TABLE user_groups ADD COLUMN rules_text TEXT NOT NULL DEFAULT ''; ALTER TABLE user_groups ADD COLUMN rules_title TEXT NOT NULL DEFAULT '';");
@@ -76,6 +81,7 @@ export function openStore(path) {
       }
       db.exec('PRAGMA user_version=3');
     }
+    if(!all('PRAGMA table_info(historical_round_sources)').some(c=>c.name==='review_reason'))db.exec("ALTER TABLE historical_round_sources ADD COLUMN review_reason TEXT NOT NULL DEFAULT '';");
     if(!all('PRAGMA table_info(game_tables)').some(c=>c.name==='rate_override')){
       db.exec("ALTER TABLE game_tables ADD COLUMN rate_override INTEGER; ALTER TABLE game_tables ADD COLUMN game_type TEXT NOT NULL DEFAULT 'unspecified';");
     }
@@ -185,7 +191,7 @@ export function openStore(path) {
       const sessions=all('SELECT * FROM sessions ORDER BY date DESC,number DESC').map(parse);
       const tables=all('SELECT * FROM game_tables ORDER BY number');
       const configByTable=new Map(tables.map(t=>[t.id,tableConfig(sessions.find(s=>s.id===t.session_id),t)]));
-      const rounds=all('SELECT r.id,r.table_id,r.number,r.mode,r.version,r.voided,r.created_at,r.updated_at,h.source_ref FROM rounds r LEFT JOIN historical_round_sources h ON h.round_id=r.id ORDER BY r.number').map(r=>({...r,voided:!!r.voided,entries:calculate({...configByTable.get(r.table_id),mode:r.mode},rawEntries(r.id))}));
+      const rounds=all('SELECT r.id,r.table_id,r.number,r.mode,r.version,r.voided,r.created_at,r.updated_at,h.source_ref,h.review_reason FROM rounds r LEFT JOIN historical_round_sources h ON h.round_id=r.id ORDER BY r.number').map(r=>({...r,voided:!!r.voided,entries:r.review_reason?rawEntries(r.id).map(e=>({...e,rank:null,points:e.score,chips:0,totalValue:null})):calculate({...configByTable.get(r.table_id),mode:r.mode},rawEntries(r.id))}));
       const chips=all('SELECT * FROM chip_adjustments ORDER BY member_id'),settings=get('SELECT rank_frame AS rankFrame,rank_group_size AS rankGroupSize FROM app_settings WHERE id=1');
       db.exec('COMMIT');
       return {groups,members,clubs,sessions,tables,rounds,chips,settings:{rankFrame:!!settings.rankFrame,rankGroupSize:settings.rankGroupSize}};
@@ -282,10 +288,29 @@ export function openStore(path) {
   }
   function importHistorical(b){
     const club=exists('clubs',b.clubId);
-    invariant(Array.isArray(b.sessions)&&b.sessions.length>0&&b.sessions.length<=1000,'会期データが不正です。');
+    invariant(Array.isArray(b.sessions)&&b.sessions.length<=1000,'会期データが不正です。');
     const byNo=new Map(all('SELECT id,member_no FROM members WHERE group_id=?',club.group_id).map(m=>[m.member_no,m.id]));
-    let added=0,skipped=0,roundCount=0;
-    for(const item of b.sessions){
+    let added=0,skipped=0,roundCount=0,reviewCount=0,renumbered=0;
+    const held=b.heldSessions??[];
+    invariant(Array.isArray(held)&&held.length<=1000,'要確認の会期データが不正です。');
+    const items=[...b.sessions.map(session=>({session,issues:[]})),...held];
+    invariant(items.length>0&&items.length<=1000,'会期データが不正です。');
+    const numbers=new Set();
+    for(const x of items){
+      invariant(x&&x.session&&Array.isArray(x.issues),'移行データが不正です。');
+      invariant(!numbers.has(positive(x.session.number)),'移行元会期番号の重複です。');
+      numbers.add(x.session.number);
+    }
+    const lastDate=items.map(x=>dateOf(x.session.date)).sort().at(-1);
+    let next=Math.max(...numbers,get('SELECT COALESCE(MAX(number),0) AS n FROM sessions WHERE club_id=?',club.id).n,get('SELECT value FROM sequence_counters WHERE key=?','number:sessions:'+club.id)?.value??0);
+    // Keep existing sessions and their IDs. Only move a later session's conflicting display number.
+    if(b.renumberExisting===true)for(const row of all('SELECT * FROM sessions WHERE club_id=?',club.id)){
+      if(numbers.has(row.number)&&row.date>lastDate){
+        const newNumber=++next;run('UPDATE sessions SET number=? WHERE id=?',newNumber,row.id);
+        run('INSERT INTO operations(session_id,action,payload) VALUES(?,?,?)',row.id,'historical-renumber',JSON.stringify({old:row.number,new:newNumber}));renumbered++;
+      }
+    }
+    for(const {session:item,issues} of items){
       invariant(item&&typeof item.sourceKey==='string'&&item.sourceKey.length<=120,'移行元識別子が不正です。');
       const digest=createHash('sha256').update(JSON.stringify(item)).digest('hex');
       const old=get('SELECT digest FROM historical_imports WHERE club_id=? AND source_key=?',club.id,item.sourceKey);
@@ -302,9 +327,14 @@ export function openStore(path) {
         for(const [j,r] of t.rounds.entries()){
           invariant(r&&Array.isArray(r.entries)&&typeof r.sourceRef==='string'&&r.sourceRef.length<=200,'半荘の移行元情報が不正です。');
           const entries=r.entries.map(e=>{const memberId=byNo.get(numberOf(e.memberNo));invariant(memberId,'会員番号 '+e.memberNo+' が会に紐づくグループにありません。',409);attendees.add(memberId);return {memberId,score:e.points};});
-          calculate(config,entries);
+          let reviewReason='';
+          try{calculate(config,entries);}catch(err){
+            invariant(issues.some(i=>i.kind==='round'&&i.sourceRef===r.sourceRef),'未確認の不整合: '+r.sourceRef+' '+err.message);
+            invariant(entries.length>0&&entries.length<=32&&new Set(entries.map(e=>e.memberId)).size===entries.length&&entries.every(e=>typeof e.score==='number'&&Number.isFinite(e.score)&&Math.abs(e.score)<=1000000),'原本の点数を保存できません。');
+            reviewReason=err.message;reviewCount++;
+          }
           const rid=addRow('rounds',['table_id','number','mode','request_id'],[tid,j+1,'direct',null]);
-          saveEntries(rid,entries);revision(rid,1,'import');run('INSERT INTO historical_round_sources(round_id,source_ref) VALUES(?,?)',rid,r.sourceRef);roundCount++;
+          saveEntries(rid,entries);revision(rid,1,'import');run('INSERT INTO historical_round_sources(round_id,source_ref,review_reason) VALUES(?,?,?)',rid,r.sourceRef,reviewReason);roundCount++;
         }
         run('UPDATE game_tables SET closed=1,closed_at=CURRENT_TIMESTAMP WHERE id=?',tid);
       }
@@ -313,7 +343,7 @@ export function openStore(path) {
       run('UPDATE sessions SET closed=1,closed_at=CURRENT_TIMESTAMP WHERE id=?',sid);
       run('INSERT INTO historical_imports(club_id,source_key,session_id,digest) VALUES(?,?,?,?)',club.id,item.sourceKey,sid,digest);added++;
     }
-    return {added,skipped,roundCount};
+    return {added,skipped,roundCount,reviewCount,renumbered};
   }
   function mutate(method,path,b){
     invariant(b&&typeof b==='object'&&!Array.isArray(b),'データが不正です。');
@@ -434,6 +464,7 @@ export function openStore(path) {
         if(method==='PUT'&&!action){
           invariant(!old.voided,'取消済みの記録は復元してから訂正してください。',409);
           saveEntries(id,checkedEntries(old.table_id,b.entries,b.mode));
+          run('UPDATE historical_round_sources SET review_reason=? WHERE round_id=?','',id);
           run('UPDATE rounds SET mode=?,version=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',b.mode,v,id);revision(id,v,'edit');return {id,version:v};
         }
         if(method==='POST'&&['void','restore'].includes(action)){
