@@ -96,3 +96,24 @@ test('source-confirmed irregular rows contribute cumulative scores but not inven
   assert.equal(run('summarize(applicableRounds())[0].count'),1);
   assert.equal(run('summarize(applicableRounds())[0].first'),1);
 });
+
+test('table names are independent of internal numbers; entry and current totals appear before secondary details',()=>{
+  const {app,run,load}=launch();
+  const data=fixture([session(11,1,'2026-12-19',false)]);
+  data.tables[0].number=4;data.tables[0].label='A卓';
+  data.tables.push({id:88,session_id:11,number:5,label:'東卓',closed:false});
+  load(data);run("setView('entry')");
+  assert.match(app.innerHTML,/>A卓<\/button>/);
+  assert.match(app.innerHTML,/>東卓<\/button>/);
+  assert.doesNotMatch(app.innerHTML,/4卓|5卓/);
+  assert.match(app.innerHTML,/data-form="table-rename"/);
+  const at=x=>app.innerHTML.indexOf(x);
+  assert.ok(at('id="round-form"')<at('会期の合計成績'));
+  assert.ok(at('会期の合計成績')<at('半荘記録・訂正'));
+  assert.ok(at('id="live"')<at('class="score-input'));
+  assert.match(app.innerHTML,/合計PT/);
+  assert.equal(run('nextTableLabel()'),'B卓');
+  run("setView('record')");
+  assert.match(app.innerHTML,/合計PT/);
+  assert.doesNotMatch(app.innerHTML,/<th class="num">半荘<\/th>/);
+});

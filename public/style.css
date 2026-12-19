@@ -98,3 +98,28 @@ textarea{font:inherit;width:100%;max-width:100%;min-width:0;border:1px solid #bd
   .settlement-form .row{justify-content:flex-end}
   .member-row{grid-template-columns:40px minmax(0,1fr) auto;padding:5px 4px;gap:5px}
 }
+
+/* Entry-first layout: table names, immediate input, compact session totals. */
+.entry-main .panel-head{margin-bottom:8px}
+.entry-main .table-tabs{margin:0 0 9px;gap:6px}
+.entry-main .table-tab{min-height:40px;padding:7px 12px}
+.entry-table-heading{display:flex;align-items:start;justify-content:space-between;gap:8px;margin:4px 0 10px}
+.entry-table-heading>strong{overflow-wrap:anywhere;min-width:0}
+.rename-table{padding:4px 7px;border:0;max-width:min(72%,300px);min-width:0;font-size:13px}
+.rename-table[open]{border:1px solid var(--line);background:#f7f9f7;padding:9px;flex:1}
+.rename-table[open]>summary{margin-bottom:8px}
+.entry-main #round-form{gap:8px}
+.entry-main #round-form .panel-head{margin-bottom:0}
+.entry-main #live{margin:0;padding:8px 10px;min-height:0;position:sticky;top:49px;z-index:2}
+.entry-main #round-form .form-error:empty{display:none}
+.compact-totals{table-layout:fixed;white-space:normal;font-size:14px}
+.compact-totals th:first-child,.compact-totals td:first-child{width:40%}
+.compact-totals th,.compact-totals td{padding:8px 6px;overflow-wrap:anywhere;white-space:normal}
+.compact-totals .score-value{font-weight:750}
+.entry-totals .panel-head{margin-bottom:8px}
+@media(max-width:780px){
+  .entry-main .panel-head h2{font-size:18px}
+  .entry-main #round-form .score-input{gap:5px}
+  .entry-main #round-form select,.entry-main #round-form input{height:42px}
+  .compact-totals{font-size:13px}
+}

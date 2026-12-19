@@ -32,7 +32,16 @@ const status=s=>`<span class="tag ${s.settled_at?'closed':s.closed?'settling':'o
 const gameTypeLabel=t=>({east:'東風戦','east-south':'東南戦',unspecified:'未指定'}[t.game_type]??'未指定');
 const tableRate=(s,t)=>t?.rate_override??s.config.rate;
 const groupRules=()=>byId(state.groups,club()?.group_id);
-const labelOf=t=>`${t.number}卓${t.label?' · '+t.label:''}`;
+function tableLetter(number){
+  let n=number,letters='';
+  while(n>0){n--;letters=String.fromCharCode(65+n%26)+letters;n=Math.floor(n/26);}
+  return letters||'A';
+}
+const labelOf=t=>t.label?.trim()||tableLetter(t.number)+'卓';
+function nextTableLabel(){
+  const used=new Set(tables().map(labelOf));
+  for(let n=1;;n++){const label=tableLetter(n)+'卓';if(!used.has(label))return label;}
+}
 const configTags=c=>`<div class="tags"><span class="tag">${c.players}人麻雀</span><span class="tag">${c.mode==='raw'?nfmt(c.start)+'持ち / '+nfmt(c.return)+'返し':'最終ポイント入力'}</span><span class="tag">1,000点 = ${nfmt(c.rate)}円</span><span class="tag">${c.chips?'チップ '+nfmt(c.chipRate)+'円/枚':'チップなし'}</span>${c.mode==='raw'?'<span class="tag">ウマ '+c.uma.map(v=>signed(v,0)).join(' / ')+'</span>':''}</div>`;
 async function api(path,method='GET',data){
   const res=await fetch(path,{method,headers:data?{'Content-Type':'application/json'}:undefined,body:data?JSON.stringify(data):undefined});
@@ -125,7 +134,7 @@ function renderManage(){
     ${sessions().map(s=>`<details class="gap"><summary>${esc(titleOf(s))} · ${esc(s.date)} ${status(s)}</summary>
     ${configTags(s.config)}
     <div class="row gap">${s.settled_at?'':s.closed?`<button class="secondary" data-session-reopen="${s.id}">スコア締め解除</button>`:`<button class="danger" data-session-close="${s.id}" ${state.tables.some(t=>t.session_id===s.id&&!t.closed)?'disabled':''}>スコア締め</button>`}${s.settled_at?'':deleteBtn('sessions',s.id,titleOf(s))}</div>
-    ${state.tables.filter(t=>t.session_id===s.id).map(t=>`<div class="row spread gap"><span>${esc(labelOf(t))} · ${t.closed?'締め済':'受付中'}</span><div class="row">${!s.closed&&t.closed?`<button class="secondary compact" data-table-reopen="${t.id}">卓を再開</button>`:''}${s.closed||t.closed?'':deleteBtn('tables',t.id,labelOf(t))}</div></div>${!s.closed&&!t.closed?`<details class="gap"><summary>卓の設定</summary><form class="stack" data-form="table-edit" data-id="${t.id}"><label>卓名<input name="label" maxlength="80" value="${esc(t.label)}"></label>${tableOptionsForm(t)}${errSlot()}<button class="secondary">卓の設定を保存</button></form></details>`:''}`).join('')}
+    ${state.tables.filter(t=>t.session_id===s.id).map(t=>`<div class="row spread gap"><span>${esc(labelOf(t))} · ${t.closed?'締め済':'受付中'}</span><div class="row">${!s.closed&&t.closed?`<button class="secondary compact" data-table-reopen="${t.id}">卓を再開</button>`:''}${s.closed||t.closed?'':deleteBtn('tables',t.id,labelOf(t))}</div></div>${!s.closed&&!t.closed?`<details class="gap"><summary>卓の設定</summary><form class="stack" data-form="table-edit" data-id="${t.id}"><label>卓名<input name="label" maxlength="80" value="${esc(labelOf(t))}"></label>${tableOptionsForm(t)}${errSlot()}<button class="secondary">卓の設定を保存</button></form></details>`:''}`).join('')}
     ${!s.closed?`<form class="stack gap" data-form="session-edit" data-id="${s.id}"><label>開催日<input name="date" type="date" value="${esc(s.date)}" required></label><label>開催名（任意）<input name="title" maxlength="80" value="${esc(s.title)}"></label>${settings(s.config)}${errSlot()}<button class="secondary">開催情報を保存</button><p class="muted">半荘登録後はルールを変更できません。</p></form>`:s.settled_at?'<p class="muted gap">精算締め済み。修正・再開・削除はできません。</p>':'<p class="muted gap">スコア締め解除で記録を訂正できます。</p>'}${historicalConfirmForm(s)}${s.closed&&!s.settled_at&&s.id!==preferredSession(sessions())?.id?settlementPanel(s,true):''}</details>`).join('')}
     ${sessions().some(s=>!s.closed)?'<p class="alert gap">開催中の会期があります。最後の卓を締めるとスコア締めになります。</p>':`<details class="gap" open><summary>＋ 新しい会期を開始</summary><form class="stack" data-form="session"><label>開催日<input type="date" name="date" value="${today()}" required></label><label>開催名（任意）<input name="title" maxlength="80" placeholder="例：忘年麻雀"></label>${settings(club().config)}${errSlot()}<button class="primary">会期を開始</button></form></details>`}`:'<p class="muted">会を作成してください。</p>'}</section>
   ${club()?`<section class="panel gap"><h2>過去成績の移行</h2><form class="stack" data-form="history-import"><p class="muted">対象：${esc(club().name)}。名簿取込後、変換済みの過去成績JSONを選びます。要確認半荘は原本の数値で保存し、訂正まで集計対象外です。</p><label>成績JSONファイル<input type="file" name="file" accept=".json,application/json" required></label>${errSlot()}<button class="secondary">内容を確認して取込</button></form></section>`:''}`;
@@ -145,7 +154,7 @@ function tableTabs(){
   return `<div class="table-tabs">${tables().map(t=>`<button class="table-tab ${t.id===tableId&&(view==='entry'||!showAllRecords)?'active':''}" data-table="${t.id}">${esc(labelOf(t))}${t.closed?' · 締め済':''}</button>`).join('')}</div>`;
 }
 function currentScoreTable(rows,c){
-  return rows.length?`<table class="current-score-table"><colgroup><col class="col-rank"><col><col class="col-games"><col class="col-pt"><col class="col-money"></colgroup><thead><tr><th>順位</th><th>参加者</th><th class="num">半荘</th><th class="num">PT</th><th class="num">換算額</th></tr></thead><tbody>${rows.map((r,i)=>`<tr class="${rankClass(i,rows.length)}"><td>${i+1}</td><td class="name">${esc(memberName(r.memberId))}<small class="member-id">${memberNo(r.memberId)}</small></td><td class="num">${r.count}</td><td class="num score-value">${num(r.points)}</td><td class="num">${num(r.value,3,'円')}${c.chips?`<small class="chip-count">チップ ${signed(r.chips,0)}枚</small>`:''}</td></tr>`).join('')}</tbody></table>`:'<p class="muted">集計対象の半荘がありません。</p>';
+  return rows.length?`<table class="current-score-table"><colgroup><col class="col-rank"><col><col class="col-pt"><col class="col-money"></colgroup><thead><tr><th>順位</th><th>参加者</th><th class="num">合計PT</th><th class="num">合計額</th></tr></thead><tbody>${rows.map((r,i)=>`<tr class="${rankClass(i,rows.length)}"><td>${i+1}</td><td class="name">${esc(memberName(r.memberId))}</td><td class="num score-value">${num(r.points)}</td><td class="num">${num(r.value,3,'円')}</td></tr>`).join('')}</tbody></table>${c.chips?'<p class="summary-note">合計額はチップ込み。</p>':''}`:'<p class="muted">集計対象の半荘がありません。</p>';
 }
 function sessionSummary(s){
   const activeRounds=state.rounds.filter(r=>counted(r)&&tables().some(t=>t.id===r.table_id));
@@ -185,19 +194,28 @@ function chipForm(s){
   if(!s.config.chips||!ids.length)return '';
   return `<p class="muted">会期全体の各参加者のチップ増減累計を入力します（任意）。更新時は累計を上書き。合計0枚。</p><div class="fields">${ids.map(id=>`<label>${esc(memberName(id))}<input name="closing-chip" data-member="${id}" type="number" inputmode="decimal" step="1" min="-10000" max="10000" value="${values.find(c=>c.member_id===id)?.chips??''}" placeholder="0"></label>`).join('')}</div>`;
 }
+function entryTotals(s){
+  const ids=new Set(tables().map(t=>t.id));
+  const rows=summarize(state.rounds.filter(r=>counted(r)&&ids.has(r.table_id)),state.chips.filter(c=>c.session_id===s.id));
+  return `<section class="panel entry-totals"><div class="panel-head"><h2>会期の合計成績</h2><span class="muted">全卓</span></div>
+    ${rows.length?`<table class="compact-totals"><thead><tr><th>参加者</th><th class="num">合計PT</th><th class="num">合計額</th></tr></thead><tbody>${rows.map(r=>`<tr><td class="name">${esc(memberName(r.memberId))}</td><td class="num score-value">${num(r.points)}</td><td class="num">${num(r.value,3,'円')}</td></tr>`).join('')}</tbody></table>`:'<p class="muted">まだ成績がありません。</p>'}
+    ${s.config.chips&&rows.length?'<p class="summary-note">合計額はチップ込み。</p>':''}</section>`;
+}
 function renderEntry(){
   const s=session(),t=gameTable();
   if(!s||s.closed)return head('成績登録')+empty('開催中の会期がありません','設定から会期を開始してください。','manage','設定へ');
-  return `${head('成績登録')}<div class="column"><section class="panel"><div class="panel-head"><div><p class="eyebrow">${esc(s.date)}</p><h2>${esc(titleOf(s))} ${status(s)}</h2></div><button class="secondary" data-view="record">成績参照</button></div>${configTags(s.config)}${viewRules()}</section>
-  <section class="panel"><div class="panel-head"><h2>卓を選択</h2><span class="muted">未締め ${tables().filter(t=>!t.closed).length}卓</span></div>${tableTabs()}
-  <details${!t?' open':''}><summary>＋ 卓を追加</summary><form class="stack" data-form="table"><label>卓名（任意）<input name="label" maxlength="80" placeholder="例：A卓"></label>${tableOptionsForm()}${errSlot()}<button class="secondary">卓を作成</button></form></details>
-  ${t&&!t.closed?`<hr class="line"><div class="tags"><span class="tag">${gameTypeLabel(t)}</span><span class="tag">1,000点 = ${tableRate(s,t)}円</span></div>
-    <details class="gap"><summary>卓の設定</summary><form class="stack" data-form="table-edit" data-id="${t.id}"><label>卓名<input name="label" maxlength="80" value="${esc(t.label)}"></label>${tableOptionsForm(t)}${errSlot()}<button class="secondary">卓の設定を保存</button></form></details>
-    <hr class="line">${entryForm(s,t)}`:t?'<p class="alert gap">この卓は締め済みです。登録できません。</p>':''}
+  return `${head('成績登録')}<div class="column">
+  <section class="panel entry-main"><div class="panel-head"><div><p class="eyebrow">${esc(s.date)} · ${esc(titleOf(s))}</p><h2>半荘入力</h2></div><button class="secondary compact" data-view="record">成績参照</button></div>
+  <div class="entry-tabs"><div class="table-tabs">${tables().map(t=>`<button class="table-tab ${t.id===tableId?'active':''}" data-table="${t.id}">${esc(labelOf(t))}${t.closed?' · 締め済':''}</button>`).join('')}</div></div>
+  ${t&&!t.closed?`<div class="entry-table-heading"><strong>${esc(labelOf(t))}</strong><details class="rename-table"><summary>卓名変更</summary><form class="stack" data-form="table-rename" data-id="${t.id}"><label>卓名<input name="label" maxlength="80" value="${esc(labelOf(t))}" required></label>${errSlot()}<button class="secondary">名前を保存</button></form></details></div>${entryForm(s,t)}`:t?'<p class="alert">この卓は締め済みです。登録できません。</p>':''}
+  ${!t?`<form class="stack" data-form="table"><label>卓名<input name="label" maxlength="80" value="${esc(nextTableLabel())}" required></label><details><summary>卓のルール（任意）</summary>${tableOptionsForm()}</details>${errSlot()}<button class="primary">卓を作成</button></form>`:''}
   </section>
-  ${t?`<section class="panel"><div class="panel-head"><h2>${esc(labelOf(t))}の記録</h2><div class="row"><button class="secondary compact" data-export="rounds">CSV</button>${s.closed||t.closed?'':deleteBtn('tables',t.id,labelOf(t))}</div></div>${rounds().length?[...rounds()].reverse().map(roundCard).join(''):'<p class="muted">まだ記録がありません。</p>'}</section>`:''}
-  ${s.config.chips?`<section class="panel"><h2>会期のチップまとめ入力</h2><form class="stack" data-form="session-chips">${chipForm(s)||'<p class="muted">半荘を登録すると入力できます。</p>'}${errSlot()}<button class="secondary">チップを保存</button></form></section>`:''}
-  ${t&&!t.closed?`<section class="panel"><h2>卓を締める</h2><form class="stack" data-form="close"><p class="alert">締めるとこの卓への登録・訂正はできません。最後の卓であればスコア締めとなり、成績参照で精算できます。チップを使用する場合は先に会期のチップを保存してください。</p>${errSlot()}<button class="danger">${esc(labelOf(t))}を締める</button></form></section>`:''}
+  ${entryTotals(s)}
+  ${t?`<details class="panel"><summary>＋ 卓を追加</summary><form class="stack" data-form="table"><label>卓名<input name="label" maxlength="80" value="${esc(nextTableLabel())}" required></label><details><summary>卓のルール（任意）</summary>${tableOptionsForm()}</details>${errSlot()}<button class="secondary">卓を作成</button></form></details>`:''}
+  ${t?`<details class="panel entry-history"><summary>${esc(labelOf(t))}の半荘記録・訂正（${rounds().length}件）</summary><div class="row"><button class="secondary compact" data-export="rounds">CSV</button>${t.closed?'':deleteBtn('tables',t.id,labelOf(t))}</div>${rounds().length?[...rounds()].reverse().map(roundCard).join(''):'<p class="muted">まだ記録がありません。</p>'}</details>`:''}
+  ${s.config.chips?`<details class="panel"><summary>会期のチップまとめ入力</summary><form class="stack" data-form="session-chips">${chipForm(s)||'<p class="muted">半荘を登録すると入力できます。</p>'}${errSlot()}<button class="secondary">チップを保存</button></form></details>`:''}
+  ${t&&!t.closed?`<details class="panel"><summary>${esc(labelOf(t))}を締める</summary><form class="stack" data-form="close"><p class="alert">最後の卓であればスコア締めとなります。チップを使用する場合は先に会期のチップを保存してください。</p>${errSlot()}<button class="danger">${esc(labelOf(t))}を締める</button></form></details>
+  <details class="panel"><summary>卓のルール・設定</summary><div class="tags"><span class="tag">${gameTypeLabel(t)}</span><span class="tag">1,000点 = ${tableRate(s,t)}円</span></div><form class="stack gap" data-form="table-edit" data-id="${t.id}"><label>卓名<input name="label" maxlength="80" value="${esc(labelOf(t))}" required></label>${tableOptionsForm(t)}${errSlot()}<button class="secondary">卓の設定を保存</button></form><div class="gap">${configTags(s.config)}</div>${viewRules()}</details>`:''}
   </div>`;
 }
 function entryForm(s,t){
@@ -210,9 +228,9 @@ function entryForm(s,t){
   const rows=Array.from({length:count},(_,i)=>`<div class="score-input ${chips?'chipped':''}"><span class="seat">${'ABCD'[i]}</span><label><span>参加者</span><select name="member" required><option value="">選択</option>${options(allowed,source[i]?.memberId,m=>memberLabel(m)+(m.inactive?'（無効・既存記録）':''))}</select></label><label><span>${mode==='raw'?'素点':'最終PT'}</span><input name="score" aria-label="${'ABCD'[i]}の点数" type="number" inputmode="decimal" step="${mode==='raw'?'1':'0.001'}" min="-1000000" max="1000000" value="${target?target.entries[i]?.score??'':''}" placeholder="${mode==='raw'?'25000':'0.0'}" required></label>${chips?`<label><span>チップ増減</span><input name="chip" type="number" inputmode="decimal" step="1" min="-10000" max="10000" value="${target?target.entries[i]?.chips??'':''}" placeholder="任意"></label>`:''}</div>`).join('');
   return `<form data-form="round" class="stack" id="round-form"><div class="panel-head"><h3>${target?`第${target.number}半荘の訂正`:`第${(rounds().at(-1)?.number??0)+1}半荘を入力`}</h3>${target?'<button class="secondary" type="button" data-cancel-edit>取消</button>':''}</div>
     <label>入力方式<select id="round-mode"><option value="raw"${mode==='raw'?' selected':''}>終了時の素点</option><option value="direct"${mode==='direct'?' selected':''}>最終ポイント</option></select></label>
-    <p class="muted">${mode==='raw'?'終了時の素点を入力。合計 '+nfmt(s.config.start*count)+'点。 同点時は入力順で順位決定。':'オカ・ウマ調整済みのポイントを入力。合計0。'}</p>
+    <div class="live" id="live" role="status">点数合計</div>
     ${rows}
-    <div class="live" id="live">入力すると自動計算結果が表示されます。</div>${errSlot()}
+    ${errSlot()}
     <button class="primary wide" type="submit">${target?'訂正を保存':'半荘を保存'}</button></form>`;
 }
 function getEntries(form){
@@ -236,7 +254,7 @@ function updateLive(){
   const total=entries.reduce((a,e)=>a+(e.score??0),0),target=c.mode==='raw'?c.start*c.players:0;
   const summary=`<div class="row spread"><span class="small">点数合計 <strong>${nfmt(total)} / ${nfmt(target)}</strong></span><span class="${Math.abs(total-target)<1e-6?'good':'muted'}">${Math.abs(total-target)<1e-6?'一致':'差 '+signed(total-target)}</span></div>`;
   if(entries.some(e=>e.memberId===0||e.score===null)){out.innerHTML=summary;return;}
-  try{const result=calculate(c,entries);out.innerHTML=summary+resultTable(result,c);}
+  try{calculate(c,entries);out.innerHTML=summary;}
   catch(e){out.innerHTML=summary+`<p class="error">${esc(e.message)}</p>`;}
 }
 function scopedSessions(){return scope==='all'?sessions():scope==='year'?sessions().filter(s=>s.date.startsWith(rankYear+'-')):session()?[session()]:[];}
@@ -330,6 +348,7 @@ document.addEventListener('submit',async e=>{
     }
     if(kind==='session-edit')result=await api('/api/sessions/'+id,'PUT',{date:d.get('date'),title:d.get('title'),config:readConfig(f)});
     if(kind==='table'){result=await api('/api/tables','POST',{sessionId,label:d.get('label'),...tableOptionsData(d)});tableId=result.id;}
+    if(kind==='table-rename')result=await api('/api/tables/'+id+'/rename','POST',{label:d.get('label')});
     if(kind==='table-edit')result=await api('/api/tables/'+id,'PUT',{label:d.get('label'),...tableOptionsData(d)});
     if(kind==='group-rules')result=await api('/api/groups/'+id,'PUT',{name:d.get('name'),rulesTitle:d.get('rulesTitle'),rulesText:d.get('rulesText')});
     if(kind==='round'){
@@ -399,7 +418,7 @@ function csv(rows){
 function exportRounds(){
   const rows=[['会','開催回','開催日','卓','半荘','状態','入力方式','会員番号','参加者','入力点','順位','成績PT','点数換算額（円）']];
   const subset=(view==='record'||view==='ranking')&&showAllRecords?state.rounds.filter(r=>tables().some(t=>t.id===r.table_id)):rounds();
-  for(const r of subset)for(const e of r.entries)rows.push([club().name,session().number,session().date,byId(state.tables,r.table_id).number,r.number,r.voided?'取消':r.confirmed_at?'原本確定・累計PTのみ':r.review_reason?'要確認':'有効',r.mode==='raw'?'素点':'最終PT',memberNo(e.memberId),memberName(e.memberId),e.score,e.rank,e.points,e.totalValue]);
+  for(const r of subset)for(const e of r.entries)rows.push([club().name,session().number,session().date,labelOf(byId(state.tables,r.table_id)),r.number,r.voided?'取消':r.confirmed_at?'原本確定・累計PTのみ':r.review_reason?'要確認':'有効',r.mode==='raw'?'素点':'最終PT',memberNo(e.memberId),memberName(e.memberId),e.score,e.rank,e.points,e.totalValue]);
   csv(rows);
 }
 function exportSummary(isSession=false){

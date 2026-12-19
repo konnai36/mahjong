@@ -426,7 +426,7 @@ export function openStore(path) {
         invariant(typeof b.rankFrame==='boolean'&&Number.isInteger(b.rankGroupSize)&&b.rankGroupSize>=2&&b.rankGroupSize<=20,'順位の区切り人数は2〜20人です。');
         run('UPDATE app_settings SET rank_frame=?,rank_group_size=? WHERE id=1',b.rankFrame?1:0,b.rankGroupSize);return {ok:true};
       }
-      const match=path.match(/^\/api\/(groups|members|clubs|sessions|tables|rounds)(?:\/(\d+))?(?:\/(void|restore|close|chips|reopen|settlement|settlement-close|confirm-history))?$/);
+      const match=path.match(/^\/api\/(groups|members|clubs|sessions|tables|rounds)(?:\/(\d+))?(?:\/(void|restore|close|chips|reopen|settlement|settlement-close|confirm-history|rename))?$/);
       invariant(match,'対象が見つかりません。',404);
       const [,kind,idStr,action]=match,id=idStr?Number(idStr):null;
       if(method==='DELETE'&&id&&!action)return deleteRecord(kind,id,b);
@@ -470,6 +470,12 @@ export function openStore(path) {
         const title=named(b.rulesTitle??'',100,true);
         invariant(typeof b.rulesText==='string'&&b.rulesText.length<=20000,'会則は20000文字以内です。');
         run('UPDATE user_groups SET name=?,rules_title=?,rules_text=? WHERE id=?',named(b.name??group.name),title,b.rulesText,id);return {id};
+      }
+      if(method==='POST'&&kind==='tables'&&id&&action==='rename'){
+        const {table,session}=assertOpen(id),label=named(b.label);
+        run('UPDATE game_tables SET label=? WHERE id=?',label,id);
+        run('INSERT INTO operations(session_id,table_id,action,payload) VALUES(?,?,?,?)',session.id,id,'table-rename',JSON.stringify({old:table.label,label}));
+        return {id};
       }
       if(method==='PUT'&&id&&!action&&kind==='tables'){
         const {table,session}=sessionForTable(id);invariant(!session.closed&&!table.closed,'会期または卓は終了しています。',409);

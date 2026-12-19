@@ -268,3 +268,25 @@ test('historical cumulative confirmation preserves source/ranks and validates ze
   assert.deepEqual(snapshot.rounds[1].entries.map(e=>e.score),[20,-10,-5,-10]);
   assert.throws(()=>post('sessions/'+sid+'/confirm-history',body),/ありません/);
 });
+
+test('rename a registered table without changing number, results, or table rules',async t=>{
+  const {openStore}=await import('../store.mjs');const s=openStore(':memory:');t.after(()=>s.close());
+  const post=(path,b)=>s.mutate('POST','/api/'+path,b);
+  const gid=post('groups',{name:'Rename'}).id;
+  const ids=['A','B','C','D'].map(name=>post('members',{groupId:gid,name}).id);
+  const cid=post('clubs',{groupId:gid,name:'Club',config:defaults()}).id;
+  const sid=post('sessions',{clubId:cid,date:'2026-12-19'}).id;
+  const tid=post('tables',{sessionId:sid,label:'A卓',rateOverride:100,gameType:'east'}).id;
+  const rid=post('rounds',{tableId:tid,mode:'direct',entries:es([30,10,-10,-30],ids),requestId:'rename-round-1'}).id;
+  post('tables/'+tid+'/rename',{label:'東卓'});
+  const data=s.state();
+  assert.equal(data.tables[0].label,'東卓');
+  assert.equal(data.tables[0].number,1);
+  assert.equal(data.tables[0].rate_override,100);
+  assert.equal(data.tables[0].game_type,'east');
+  assert.equal(data.rounds[0].id,rid);
+  assert.equal(data.rounds[0].entries[0].totalValue,3000);
+  assert.throws(()=>post('tables/'+tid+'/rename',{label:''}),e=>e.status===400);
+  post('tables/'+tid+'/close',{});
+  assert.throws(()=>post('tables/'+tid+'/rename',{label:'閉鎖後'}),e=>e.status===409);
+});
