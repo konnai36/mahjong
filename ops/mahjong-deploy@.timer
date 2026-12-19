@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for tested Mahjong releases (%i)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+RandomizedDelaySec=20
+Persistent=true
+
+[Install]
+WantedBy=timers.target

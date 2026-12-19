@@ -1,0 +1,9 @@
+data/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.preview.example
+!.env.production.example
+node_modules/

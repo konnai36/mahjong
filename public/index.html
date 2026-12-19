@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#153c34">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Mahjong Score | 麻雀記録</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">麻</span><div><strong>Mahjong Score</strong><span>麻雀成績管理</span></div><span id="environment"></span></div>
+    <button type="button" class="icon-button" id="refresh" aria-label="再読み込み">↻ 更新</button>
+  </header>
+  <nav class="nav" aria-label="メイン">
+    <button data-view="record" class="active">成績参照</button>
+    <button data-view="entry">成績登録</button>
+    <button data-view="ranking">STATS</button>
+    <button data-view="manage">設定</button>
+  </nav>
+  <main id="app" aria-live="polite"><p>読み込み中…</p></main>
+  <div id="notice" role="status" aria-live="polite"></div>
+  <dialog id="history-dialog"><div id="history-content"></div><form method="dialog"><button class="secondary">閉じる</button></form></dialog>
+</body>
+</html>

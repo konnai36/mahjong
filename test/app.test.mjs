@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {defaults,calculate} from '../scoring.mjs';
+import {createApp} from '../server.mjs';
+
+const es=(scores,ids=[1,2,3,4])=>scores.map((score,i)=>({memberId:ids[i],score}));
+test('4人: 25,000持ち30,000返し、10-30ウマ・オカ・換算',()=>{
+  const rows=calculate(defaults(),es([40000,30000,20000,10000]));
+  assert.deepEqual(rows.map(r=>r.points),[60,10,-20,-50]);
+  assert.equal(rows.reduce((s,e)=>s+e.points,0),0);
+  assert.deepEqual(rows.map(r=>r.totalValue),[3000,500,-1000,-2500]);
+});
+test('3人・同点入力順・直接ポイントと検証',()=>{
+  assert.deepEqual(calculate(defaults(3),es([45000,35000,25000],[1,2,3])).map(e=>e.points),[40,-5,-35]);
+  assert.deepEqual(calculate(defaults(),es([25000,25000,25000,25000])).map(e=>e.rank),[1,2,3,4]);
+  assert.deepEqual(calculate({...defaults(),mode:'direct'},es([20.5,5.1,-10,-15.6])).map(e=>e.points),[20.5,5.1,-10,-15.6]);
+  assert.throws(()=>calculate(defaults(),es([25000,25000,25000,24900])),/合計/);
+  assert.throws(()=>calculate(defaults(),es([25000,25000,25000,25000],[1,1,3,4])),/複数/);
+});
+
+test('HTTP/SQLite: 会、開催回、卓、種別混在、訂正、チップ、閉鎖・再開、永続化',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'mahjong-test-')),dbPath=join(root,'db.sqlite');
+  let server=createApp({dbPath,environment:'preview'});
+  const listen=()=>new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  await listen();
+  t.after(async()=>{if(server.listening)await new Promise(r=>server.close(r));rmSync(root,{recursive:true,force:true});});
+  async function req(path,method='GET',data,status=method==='POST'?201:200,headers={}){
+    const response=await fetch('http://127.0.0.1:'+server.address().port+path,{method,headers:{...(data?{'Content-Type':'application/json'}:{}),...headers},body:data?JSON.stringify(data):undefined});
+    const payload=await response.json();
+    assert.equal(response.status,status,JSON.stringify(payload));return payload;
+  }
+  assert.equal((await req('/health')).environment,'preview');
+  const g=(await req('/api/groups','POST',{name:'麻雀仲間'})).id;
+  const ids=[];
+  for(const name of ['A','B','C','D','E'])ids.push((await req('/api/members','POST',{groupId:g,name})).id);
+  const c=(await req('/api/clubs','POST',{groupId:g,name:'テスト会',config:{...defaults(),chips:true,chipRate:100}})).id;
+  const s=(await req('/api/sessions','POST',{clubId:c,date:'2026-12-19'})).id;
+  await req('/api/sessions','POST',{clubId:c,date:'2026-12-20'},409);
+  const ta=(await req('/api/tables','POST',{sessionId:s})).id,tb=(await req('/api/tables','POST',{sessionId:s})).id;
+  const raw={tableId:ta,mode:'raw',entries:es([40000,30000,20000,10000],ids.slice(0,4)),requestId:'test-round-001'};
+  const round=await req('/api/rounds','POST',raw);
+  assert.equal(round.number,1);
+  assert.equal((await req('/api/rounds','POST',raw)).duplicate,true);
+  const direct={tableId:ta,mode:'direct',entries:es([45,5,-10,-40],ids.slice(0,4)),requestId:'test-round-002'};
+  assert.equal((await req('/api/rounds','POST',direct)).number,2);
+  assert.equal((await req('/api/rounds','POST',{...raw,tableId:tb,requestId:'test-round-003'})).number,1);
+  await req('/api/rounds','POST',{...raw,requestId:'test-invalid-1',entries:es([40000,30000,20000,9000],ids.slice(0,4))},400);
+  await req('/api/rounds/'+round.id,'PUT',{mode:'raw',version:1,entries:es([41000,29000,20000,10000],ids.slice(0,4))});
+  await req('/api/rounds/'+round.id,'PUT',{mode:'raw',version:1,entries:raw.entries},409);
+  await req('/api/rounds/'+round.id+'/void','POST',{version:2});
+  await req('/api/rounds/'+round.id+'/restore','POST',{version:3});
+  assert.equal((await req('/api/rounds/'+round.id+'/history')).length,4);
+  await req('/api/sessions/'+s+'/chips','POST',{chips:[{memberId:ids[0],chips:3},{memberId:ids[1],chips:-3}]});
+  await req('/api/sessions/'+s+'/chips','POST',{chips:[{memberId:ids[0],chips:2}]},400);
+  await req('/api/clubs/'+c,'PUT',{name:'テスト会',config:{...defaults(),rate:100}});
+  let snapshot=await req('/api/state');
+  assert.equal(snapshot.sessions[0].config.rate,50);
+  assert.equal(snapshot.chips.length,2);
+  assert.equal((await req('/api/tables/'+ta+'/close','POST',{})).sessionClosed,false);
+  await req('/api/rounds','POST',{...raw,requestId:'test-round-004'},409);
+  assert.equal((await req('/api/tables/'+tb+'/close','POST',{})).sessionClosed,true);
+  await req('/api/tables','POST',{sessionId:s},409);
+  await req('/api/sessions/'+s+'/chips','POST',{chips:[]},409);
+  await req('/api/rounds/'+round.id,'PUT',{mode:'raw',version:4,entries:raw.entries},409);
+  await req('/api/sessions/'+s+'/reopen','POST',{});
+  await req('/api/rounds/'+round.id,'PUT',{mode:'raw',version:4,entries:raw.entries});
+  await req('/api/settings','PUT',{rankFrame:false,rankGroupSize:6});
+  await req('/api/sessions/'+s+'/close','POST',{});
+  const s2=(await req('/api/sessions','POST',{clubId:c,date:'2026-12-20'})).id;
+  await req('/api/sessions/'+s+'/reopen','POST',{},409);
+  await req('/api/groups','POST',{name:'無効'},403,{Origin:'https://evil.invalid'});
+  await new Promise(r=>server.close(r));
+  server=createApp({dbPath,environment:'production'});await listen();
+  snapshot=await req('/api/state');
+  assert.equal(snapshot.rounds.length,3);assert.equal(snapshot.chips.length,2);
+  assert.equal(snapshot.settings.rankGroupSize,6);assert.equal(snapshot.settings.rankFrame,false);
+  assert.equal(snapshot.sessions.find(x=>x.id===s2).config.rate,100);
+  assert.equal(snapshot.sessions.find(x=>x.id===s).closed,1);
+});

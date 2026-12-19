@@ -1,0 +1,29 @@
+services:
+  app:
+    image: mahjong-${APP_ENV:-production}:${APP_VERSION:-local}
+    build: .
+    init: true
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      PORT: 3000
+      DB_PATH: /app/data/mahjong.db
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${MAHJONG_PORT:-8898}:3000"
+    volumes:
+      - score_data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:3000/health').then(async r=>{if(!r.ok||!(await r.json()).ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+volumes:
+  score_data:

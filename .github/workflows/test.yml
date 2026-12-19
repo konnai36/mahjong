@@ -1,0 +1,29 @@
+name: Test
+on:
+  push:
+    branches: [main, preview]
+  pull_request:
+    branches: [main, preview]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test
+      - run: node --check public/app.js
+      - run: bash -n ops/omv-deploy.sh
+      - run: docker build -t mahjong-ci .
+      - run: |
+          docker run -d --name mahjong-ci -p 127.0.0.1:3000:3000 -e APP_ENV=ci mahjong-ci
+          trap 'docker logs mahjong-ci; docker rm -f mahjong-ci' EXIT
+          for i in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:3000/health; then exit 0; fi
+            sleep 1
+          done
+          exit 1
