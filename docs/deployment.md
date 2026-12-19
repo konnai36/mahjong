@@ -1,4 +1,4 @@
-# OMV デプロイ
+# OTSUKI — OMV デプロイ
 
 ## 環境設計
 
@@ -7,7 +7,7 @@
 | プレビュー | preview | mahjong-preview | 8897 | mahjong-preview_score_data |
 | 本番 | main | mahjong-production | 8898 | mahjong-production_score_data |
 
-ポートは仮設定。OMVで空きを確認。両環境は同一コードから起動し、データは完全に分離。プレビューには架空データを入力して検証する。公開URLのホスト名はCloudflare Tunnel設定で決定する。
+ポートは仮設定。OMVで空きを確認。両環境は同一コードから起動し、データは完全に分離。プレビューには架空データを入力して検証する。本番URLは `https://otsuki.okayu-llc.jp/`。プレビューURL案は `https://otsuki-preview.okayu-llc.jp/`（ホスト名の確定とCloudflare Tunnel/DNS設定は別途）。既存のmahjong Composeプロジェクト・データボリューム名は変更しない。
 
 ## 1. 自動デプロイ初回設定
 
@@ -17,8 +17,10 @@ OMV上で root 権限を用いて実行。Docker Compose v2（--wait対応）、
 docker compose version
 docker ps --format 'table {{.Names}}\t{{.Ports}}'
 ss -lnt | grep -E ':(8897|8898)\b' || true
-git clone https://github.com/konnai36/mahjong.git /tmp/mahjong-install
-cd /tmp/mahjong-install
+cd /srv/mahjong
+# 空のディレクトリに初めて取得するときのみ:
+# git clone https://github.com/konnai36/mahjong.git .
+# 取得済みなら既存作業を確認し、必要なブランチをgit pull --ff-onlyする。
 sudo install -d -m 0750 /etc/mahjong
 sudo install -m 0600 .env.preview.example /etc/mahjong/preview.env
 sudo install -m 0600 .env.production.example /etc/mahjong/production.env
@@ -47,7 +49,7 @@ systemctl list-timers 'mahjong-deploy@*'
 
 ## 2. アクセス
 
-既定は127.0.0.1限定。SSHポートフォワードでプレビューを試すか、OMVのLAN IPにBIND_ADDRESSを変更してLAN内からアクセスする。Cloudflare Tunnelで公開する場合、ホスト上のcloudflaredから http://127.0.0.1:8897 / 8898 へ接続。cloudflaredがDockerコンテナの場合はそのコンテナの127.0.0.1では到達しないため、ネットワーク構成に合うOMVホストアドレスを設定する。ルーターのポート開放は不要。プレビューのホスト名と本番のホスト名は別とする。
+既定は127.0.0.1限定。SSHポートフォワードでプレビューを試すか、OMVのLAN IPにBIND_ADDRESSを変更してLAN内からアクセスする。Cloudflare Tunnelで公開する場合、ホスト上のcloudflaredから http://127.0.0.1:8897 / 8898 へ接続。cloudflaredがDockerコンテナの場合はそのコンテナの127.0.0.1では到達しないため、ネットワーク構成に合うOMVホストアドレスを設定する。ルーターのポート開放は不要。プレビューのホスト名と本番のホスト名は別とする。本番は `otsuki.okayu-llc.jp` を本番サービスのポートに割り当てる。
 
 アプリは認証を持たない。公開URLを知る人は誰でも閲覧・登録・訂正・設定変更・再開が可能であり、参加者の本人確認はできない。インターネットに無制限公開する場合はこのリスクを理解すること。
 

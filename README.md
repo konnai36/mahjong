@@ -1,6 +1,8 @@
-# Mahjong Score
+# OTSUKI
 
 麻雀会の開催・卓・半荘の記録と成績自動集計を行うスマートフォン対応Webアプリ。OMV Docker + Node.js + SQLite。ログイン不要。
+
+**本番URL:** https://otsuki.okayu-llc.jp/（公開設定・実機確認は別途）
 
 ## メニュー
 
@@ -27,3 +29,7 @@ npm start
 [OMV デプロイ手順](docs/deployment.md)を参照。プレビューと本番は同じ機能、異なるブランチ・DBです。CI 成功したコミットのみ各環境へ自動反映する systemd タイマーを収録しています。
 
 公開URLにアクセスできる人は全員が読み書き・設定変更できます。公開範囲を必要な参加者に制限するか、LAN内で利用することを推奨します。noindexはアクセス制御ではありません。
+
+## 今後の進め方
+
+実際の麻雀会でMVPを使用し、成績登録・参照・締め・訂正・チップ集計の操作を検証する。MVPの受入後、既存Excelの過去成績を移行する。移行方針は [docs/historical-import.md](docs/historical-import.md) を参照。Excel原本や実データは公開GitHubへ置かない。

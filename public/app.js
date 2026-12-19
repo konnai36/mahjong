@@ -273,7 +273,7 @@ document.addEventListener('input',e=>{if(e.target.closest('#round-form'))updateL
 function csv(rows){
   const cell=v=>{let s=String(v??'');if(typeof v==='string'&&/^[=+\-@\t\r\n]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
   const blob=new Blob(['\uFEFF'+rows.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8;'});
-  const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='mahjong-'+today()+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='otsuki-'+today()+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function exportRounds(){
   const rows=[['会','開催回','開催日','卓','半荘','状態','入力方式','参加者','入力点','順位','成績PT','点数換算額（円）']];
