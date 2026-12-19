@@ -80,3 +80,69 @@ test('HTTP/SQLite: 会、開催回、卓、種別混在、訂正、チップ、�
   assert.equal(snapshot.sessions.find(x=>x.id===s2).config.rate,100);
   assert.equal(snapshot.sessions.find(x=>x.id===s).closed,1);
 });
+
+test('v0.2: member numbers, import transaction, deletion guard, rules, table settings',async t=>{
+  const {openStore}=await import('../store.mjs');
+  const s=openStore(':memory:');t.after(()=>s.close());
+  const act=(method,path,b)=>s.mutate(method,path,b);
+  const groupId=act('POST','/api/groups',{name:'麻雀2026'}).id;
+  assert.match(s.state().groups[0].rules_text,/４人打ちルール/);
+  const old=act('POST','/api/members',{groupId,name:'Player A'});
+  assert.equal(old.memberNo,'0033');
+  const roster=[{memberNo:'0001',name:'Player A'},{memberNo:'0002',name:'Player B'},{memberNo:'0003',name:'Player C'},{memberNo:'0004',name:'Player D'}];
+  const dry=act('POST','/api/import/roster',{groupId,members:roster,dryRun:true});
+  assert.equal(dry.renumbered,1);assert.equal(s.state().members.length,1);
+  assert.throws(()=>act('POST','/api/import/roster',{groupId,members:roster}),/取込/);
+  assert.equal(act('POST','/api/import/roster',{groupId,members:roster,confirm:'取込'}).added,3);
+  assert.equal(s.state().members[0].id,old.id);
+  assert.equal(s.state().members[0].member_no,'0001');
+  assert.throws(()=>act('POST','/api/members',{groupId,name:'Other',memberNo:'0001'}),/使用済/);
+  const clubId=act('POST','/api/clubs',{groupId,name:'Test',config:defaults()}).id;
+  const sessionId=act('POST','/api/sessions',{clubId,date:'2026-12-19'}).id;
+  const tableId=act('POST','/api/tables',{sessionId,gameType:'east',rateOverride:100}).id;
+  const ids=s.state().members.map(m=>m.id);
+  let round=act('POST','/api/rounds',{tableId,mode:'direct',entries:es([30,10,-10,-30],ids),requestId:'test-v2-round-1'});
+  assert.equal(s.state().rounds[0].entries[0].totalValue,3000);
+  assert.throws(()=>act('PUT','/api/tables/'+tableId,{gameType:'east-south',rateOverride:50}),/半荘登録後/);
+  assert.throws(()=>act('DELETE','/api/rounds/'+round.id,{confirm:'wrong',version:1}),/削除/);
+  assert.throws(()=>act('DELETE','/api/members/'+ids[0],{confirm:'削除'}),/使用されている/);
+  act('DELETE','/api/rounds/'+round.id,{confirm:'削除',version:1});
+  assert.equal(s.state().rounds.length,0);
+  round=act('POST','/api/rounds',{tableId,mode:'direct',entries:es([30,10,-10,-30],ids),requestId:'test-v2-round-2'});
+  assert.equal(round.number,2);
+  assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM deletion_log').get().n,1);
+  act('DELETE','/api/sessions/'+sessionId,{confirm:'削除'});
+  assert.equal(s.state().rounds.length,0);assert.equal(s.state().tables.length,0);
+  const history=[{sourceKey:'fixture-day',number:1,date:'2025-01-25',title:'Historical test',config:{...defaults(),mode:'direct'},
+    tables:[{label:'Former table',rounds:[{sourceRef:'Historical!D8',entries:roster.map((m,i)=>({memberNo:m.memberNo,points:[30,10,-10,-30][i]}))}]}],
+    chips:[{memberNo:'0001',chips:1},{memberNo:'0002',chips:-1}]}];
+  assert.equal(act('POST','/api/import/history',{clubId,sessions:history,dryRun:true}).roundCount,1);
+  assert.equal(s.state().sessions.length,0);
+  assert.equal(act('POST','/api/import/history',{clubId,sessions:history,confirm:'取込'}).roundCount,1);
+  assert.equal(act('POST','/api/import/history',{clubId,sessions:history,confirm:'取込'}).skipped,1);
+  assert.equal(s.state().sessions[0].closed,1);
+  assert.equal(s.state().rounds[0].source_ref,'Historical!D8');
+  assert.equal(s.state().chips.length,2);
+  act('DELETE','/api/groups/'+groupId,{confirm:'削除'});
+  assert.equal(s.state().groups.length,0);assert.equal(s.state().members.length,0);assert.equal(s.state().sessions.length,0);
+});
+
+test('v1 existing DB is backed up and internal members remain stable during migration',async t=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const {openStore}=await import('../store.mjs');
+  const {readdirSync}=await import('node:fs');
+  const root=mkdtempSync(join(tmpdir(),'otsuki-v1-')),dbPath=join(root,'mahjong.db');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const old=new DatabaseSync(dbPath);
+  old.exec("CREATE TABLE user_groups(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE); CREATE TABLE members(id INTEGER PRIMARY KEY,group_id INTEGER NOT NULL REFERENCES user_groups(id),name TEXT NOT NULL,UNIQUE(group_id,name)); INSERT INTO user_groups VALUES(1,'麻雀2026'); INSERT INTO members VALUES(7,1,'Player A'); PRAGMA user_version=1;");
+  old.close();
+  const store=openStore(dbPath);
+  assert.equal(store.state().members[0].id,7);
+  assert.equal(store.state().members[0].member_no,'0033');
+  assert.match(store.state().groups[0].rules_text,/４人打ちルール/);
+  assert.equal(store.db.prepare('PRAGMA user_version').get().user_version,2);
+  store.close();
+  const backup=readdirSync(root).find(n=>n.includes('.pre-v2-'));
+  assert.ok(backup,'migration backup exists');
+  const check=new DatabaseSync(join(root,backup));assert.equal(check.prepare('SELECT id FROM members').get().id,7);check.close();
+});

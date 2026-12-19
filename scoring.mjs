@@ -1,5 +1,5 @@
 export const defaults = (players = 4) => ({
-  players, rate: 50, chips: false, chipRate: 0,
+  players, rate: 50, chips: players === 4, chipRate: players === 4 ? 200 : 0,
   start: players === 3 ? 35000 : 25000,
   return: players === 3 ? 40000 : 30000,
   uma: players === 3 ? [20, 0, -20] : [30, 10, -10, -30],

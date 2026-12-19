@@ -35,7 +35,7 @@ export function createApp({dbPath=':memory:',environment='local'}={}){
         }
         if(path==='/scoring.mjs'){res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'});return res.end(readFileSync(new URL('./scoring.mjs',import.meta.url)));}
       }
-      if(['POST','PUT'].includes(req.method)&&path.startsWith('/api/')){
+      if(['POST','PUT','DELETE'].includes(req.method)&&path.startsWith('/api/')){
         invariant(/^application\/json\b/i.test(req.headers['content-type']??''),'JSON形式で送信してください。',415);
         // Same-origin browser mutations. Cross-origin HTML forms cannot post JSON.
         const origin=req.headers.origin;
@@ -48,7 +48,7 @@ export function createApp({dbPath=':memory:',environment='local'}={}){
         let size=0;const chunks=[];
         for await(const chunk of req){
           size+=chunk.length;
-          if(size>32768){json(res,413,{error:'入力サイズが上限を超えました。'});return;}
+          if(size>(path.startsWith('/api/import/')?1048576:32768)){json(res,413,{error:'入力サイズが上限を超えました。'});return;}
           chunks.push(chunk);
         }
         let data;try{data=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{invariant(false,'JSONの形式が不正です。');}
@@ -68,6 +68,6 @@ export function createApp({dbPath=':memory:',environment='local'}={}){
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===process.argv[1]){
   const server=createApp({dbPath:process.env.DB_PATH??'./data/mahjong.db',environment:process.env.APP_ENV??'local'});
-  server.listen(Number(process.env.PORT??3000),'0.0.0.0',()=>console.log('Mahjong Score listening'));
+  server.listen(Number(process.env.PORT??3000),'0.0.0.0',()=>console.log('OTSUKI listening'));
   for(const signal of ['SIGTERM','SIGINT']) process.on(signal,()=>server.close(()=>process.exit(0)));
 }
