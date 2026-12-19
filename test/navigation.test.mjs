@@ -136,6 +136,14 @@ test('entry displays only selected-table final points chronologically; last mode
   ui.run('chooseTable(88)');
   const html=ui.app.innerHTML;
   assert.match(html,/南卓の半荘履歴/);
+  assert.equal((html.match(/<summary class="entry-round-line">/g)||[]).length,2);
+  assert.equal((html.match(/<details class="entry-round /g)||[]).length,2);
+  assert.match(html,/<span class="entry-round-number" aria-label="第1半荘"/);
+  assert.match(html,/<span class="entry-round-points" data-players="4">/);
+  assert.match(html,/<\/summary>\s*<p class="entry-round-full-names">/);
+  assert.match(html,/data-history="102"/);
+  assert.match(html,/data-void="102"/);
+  assert.match(html,/data-delete="rounds"/);
   assert.ok(html.indexOf('data-edit="102"')<html.indexOf('data-edit="101"'));
   assert.doesNotMatch(html,/data-edit="11"|合計額|合計PT/);
   assert.match(html,/\+72/);assert.match(html,/\+81/);

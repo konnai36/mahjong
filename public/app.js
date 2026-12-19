@@ -208,11 +208,13 @@ function chipForm(s){
 function entryHistory(s,t){
   const rs=rounds(),editable=!s.closed&&!t.closed;
   return `<section class="panel entry-history"><div class="panel-head"><h2>${esc(labelOf(t))}の半荘履歴</h2><span class="muted">${rs.length}件</span></div>
-    ${rs.length?rs.map(r=>`<article class="entry-round ${r.voided?'voided':''}"><div class="entry-round-head"><strong>第${r.number}半荘</strong>${r.voided?'<span class="tag">取消済</span>':r.review_reason?'<span class="tag">要確認</span>':''}
-    ${editable&&!r.voided?`<button class="secondary compact entry-correct" data-edit="${r.id}">訂正</button>`:''}</div>
-    <div class="entry-round-points">${r.entries.map(e=>`<div class="entry-player"><span>${esc(memberName(e.memberId))}</span><strong>${num(e.points)}</strong></div>`).join('')}</div>
-    <details class="entry-round-operations"><summary>その他の操作</summary><div class="round-actions"><button class="secondary" data-history="${r.id}">変更履歴</button>${editable?(r.voided?`<button class="secondary" data-restore="${r.id}">復元</button>`:`<button class="danger" data-void="${r.id}">取消</button>`)+deleteBtn('rounds',r.id,'第'+r.number+'半荘',r.version):''}</div></details>
-    </article>`).join(''):'<p class="muted">まだ半荘がありません。</p>'}
+    ${rs.length?rs.map(r=>`<details class="entry-round ${r.voided?'voided':''}"><summary class="entry-round-line">
+      <span class="entry-round-number" aria-label="第${r.number}半荘" title="第${r.number}半荘">#${r.number}${r.voided?'<small>取消</small>':r.review_reason?'<small>要確認</small>':''}</span>
+      <span class="entry-round-points" data-players="${r.entries.length}">${r.entries.map(e=>`<span class="entry-player"><span class="entry-player-name" title="${esc(memberName(e.memberId))}">${esc(memberName(e.memberId))}</span><strong>${num(e.points)}</strong></span>`).join('')}</span>
+      <span class="entry-round-more" aria-hidden="true">⋯</span></summary>
+      <p class="entry-round-full-names">${r.entries.map(e=>`<span>${esc(memberName(e.memberId))} ${num(e.points)}</span>`).join('')}</p>
+      <div class="round-actions">${editable&&!r.voided?`<button class="secondary" data-edit="${r.id}">訂正</button>`:''}<button class="secondary" data-history="${r.id}">変更履歴</button>${editable?(r.voided?`<button class="secondary" data-restore="${r.id}">復元</button>`:`<button class="danger" data-void="${r.id}">取消</button>`)+deleteBtn('rounds',r.id,'第'+r.number+'半荘',r.version):''}</div>
+    </details>`).join(''):'<p class="muted">まだ半荘がありません。</p>'}
     <details class="entry-history-tools"><summary>卓の記録管理</summary><div class="row"><button class="secondary compact" data-export="rounds">CSV</button>${editable?deleteBtn('tables',t.id,labelOf(t)):''}</div></details>
   </section>`;
 }
