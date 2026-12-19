@@ -18,3 +18,7 @@
 
 - 成績参照: 選択中の会の開催中会期が最優先、なければ最新1会期、未開催なら成績パネルなし。過去全開催回・半荘明細はSTATSから参照する。成績参照の会期選択リストは表示しない。
 - 公開URLは必ずproduction側へ接続し、previewはotsuki-preview.okayu-llc.jpへ分離する。現在の公開側にある実データの移行は docs/production-cutover.md に従い、書込みを停止してバックアップ後に実施。DBを消去・上書きしたりPREVIEW表示のみを隠して切替済みにしてはならない。
+
+- 会期は開催中 → 全卓スコア締め → 全参加者精算済み → 精算締め完了。精算締め済みはAPIで編集、再開、削除（親の一括削除を含む）を拒否。精算メモは任意、残額は卓ごとの換算額と会期チップに基づく。スコア締め解除時は精算記録を操作履歴へ退避し再チェックを求める。既存の閉鎖済み会期・過去成績は精算済みと推定しない。
+- 成績参照では最新のスコア締め済み会期の精算が可能。過去の精算はSTATSから参照し、未精算の過去会期のみ設定から精算可能（次の開催回を始めても取り残さない）。新規半荘は有効会員のみ選択可。既存半荘訂正では元の無効会員を保持できる。無効化しても成績・精算は保持する。
+- v4 DB migration: additive columns + settlements table, online pre-v4 backup; no historical payment inference. Keep the production-cutover safety procedure.

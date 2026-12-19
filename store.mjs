@@ -86,6 +86,21 @@ export function openStore(path) {
       db.exec("ALTER TABLE game_tables ADD COLUMN rate_override INTEGER; ALTER TABLE game_tables ADD COLUMN game_type TEXT NOT NULL DEFAULT 'unspecified';");
     }
   });
+  // v4 settlement: never infer payment from an existing score close or historical import.
+  if(get('PRAGMA user_version').user_version<4){
+    if(path!==':memory:'){
+      const backup=path+'.pre-v4-'+new Date().toISOString().replace(/[:.]/g,'-')+'.bak';
+      db.prepare('VACUUM INTO ?').run(backup);
+      console.log('Pre-v4 SQLite backup created:',backup);
+    }
+    tx(()=>{
+      db.exec(`ALTER TABLE members ADD COLUMN inactive INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE sessions ADD COLUMN settled_at TEXT;
+        ALTER TABLE sessions ADD COLUMN settlement_version INTEGER NOT NULL DEFAULT 0;
+        CREATE TABLE settlements(session_id INTEGER NOT NULL REFERENCES sessions(id),member_id INTEGER NOT NULL REFERENCES members(id),amount_milli INTEGER NOT NULL,note TEXT NOT NULL DEFAULT '',paid_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(session_id,member_id));
+        PRAGMA user_version=4;`);
+    });
+  }
   // Numbers 0001–0032 are reserved for the supplied historical roster.
   // Internal identifiers and ordinary display sequences are never reused after deletion.
   function seq(key,floor=0){
@@ -164,12 +179,16 @@ export function openStore(path) {
     const club=exists('clubs',session.club_id);
     return {table,session,club};
   }
-  function checkedEntries(tableId,entries,mode){
+  function checkedEntries(tableId,entries,mode,existingIds=[]){
     const {session,club,table}=sessionForTable(tableId);
     invariant(!session.closed&&!table.closed,'会期または卓は終了しています。',409);
     invariant(Array.isArray(entries)&&entries.every(e=>e&&(!('chips' in e)||e.chips===0)), 'チップは会期の個人別入力で登録してください。');
     const result=calculate({...tableConfig(session,table),mode},entries);
-    for(const e of result) invariant(exists('members',e.memberId).group_id===club.group_id,'会と異なるグループの参加者です。');
+    for(const e of result){
+      const member=exists('members',e.memberId);
+      invariant(member.group_id===club.group_id,'会と異なるグループの参加者です。');
+      invariant(!member.inactive||existingIds.includes(e.memberId),'インアクティブの会員は新規参加者に選択できません。',409);
+    }
     return result;
   }
   const rawEntries=(id)=>all('SELECT member_id AS memberId,score FROM results WHERE round_id=? ORDER BY seat',id);
@@ -181,6 +200,38 @@ export function openStore(path) {
     const round=exists('rounds',id);
     run('INSERT INTO revisions(round_id,version,action,payload) VALUES(?,?,?,?)',id,version,action,JSON.stringify({voided:!!round.voided,mode:round.mode,entries:rawEntries(id)}));
   }
+  function settlementLedger(session){
+    const scores=new Map();
+    function add(id,milli){scores.set(id,(scores.get(id)??0)+milli);}
+    const rs=all(`SELECT r.id,r.mode,t.rate_override,h.review_reason FROM rounds r JOIN game_tables t ON t.id=r.table_id
+      LEFT JOIN historical_round_sources h ON h.round_id=r.id WHERE t.session_id=? AND r.voided=0`,session.id);
+    const reviewCount=rs.filter(r=>r.review_reason).length;
+    for(const r of rs.filter(r=>!r.review_reason)){
+      const c={...session.config,rate:r.rate_override??session.config.rate,mode:r.mode};
+      for(const e of calculate(c,rawEntries(r.id)))add(e.memberId,e.adjustedRaw*c.rate);
+    }
+    const chips=all('SELECT * FROM chip_adjustments WHERE session_id=?',session.id);
+    const orphanChips=chips.some(e=>!scores.has(e.member_id));
+    for(const e of chips)add(e.member_id,e.chips*session.config.chipRate*1000);
+    const paid=new Map(all('SELECT * FROM settlements WHERE session_id=?',session.id).map(p=>[p.member_id,p]));
+    const entries=[...scores].map(([memberId,amountMilli])=>({
+      memberId,amountMilli,paid:paid.get(memberId)?.amount_milli===amountMilli,
+      note:paid.get(memberId)?.note??'',paidAt:paid.get(memberId)?.paid_at??null
+    }));
+    const balanced=[...scores.values()].reduce((a,b)=>a+b,0)===0;
+    const blocked=reviewCount?'要確認の半荘を訂正してから精算してください。':orphanChips?'参加者が変更されています。チップを確認してください。':!balanced?'精算額の合計が0ではありません。':'';
+    return {entries,blocked,version:session.settlement_version};
+  }
+  function assertNotSettled(s){invariant(!s.settled_at,'精算締め済みの会期は変更・削除・再開できません。',409);}
+  function scoreClosedLedger(id,b){
+    const session=parse(exists('sessions',id));
+    assertNotSettled(session);
+    invariant(session.closed&&!get('SELECT 1 FROM game_tables WHERE session_id=? AND closed=0',id),'全卓をスコア締めしてから精算してください。',409);
+    invariant(b.version===session.settlement_version,'スコア締めの状態が変わりました。再表示してください。',409);
+    const ledger=settlementLedger(session);
+    invariant(!ledger.blocked,ledger.blocked,409);
+    return ledger;
+  }
   const state=()=>{
     // One consistent read snapshot, even if another process opens the database.
     db.exec('BEGIN');
@@ -188,7 +239,7 @@ export function openStore(path) {
       const groups=all('SELECT * FROM user_groups ORDER BY id');
       const members=all('SELECT * FROM members ORDER BY member_no');
       const clubs=all('SELECT * FROM clubs ORDER BY id').map(parse);
-      const sessions=all('SELECT * FROM sessions ORDER BY date DESC,number DESC').map(parse);
+      const sessions=all('SELECT * FROM sessions ORDER BY date DESC,number DESC').map(r=>{const s=parse(r);return {...s,settlement:s.closed?settlementLedger(s):null};});
       const tables=all('SELECT * FROM game_tables ORDER BY number');
       const configByTable=new Map(tables.map(t=>[t.id,tableConfig(sessions.find(s=>s.id===t.session_id),t)]));
       const rounds=all('SELECT r.id,r.table_id,r.number,r.mode,r.version,r.voided,r.created_at,r.updated_at,h.source_ref,h.review_reason FROM rounds r LEFT JOIN historical_round_sources h ON h.round_id=r.id ORDER BY r.number').map(r=>({...r,voided:!!r.voided,entries:r.review_reason?rawEntries(r.id).map(e=>({...e,rank:null,points:e.score,chips:0,totalValue:null})):calculate({...configByTable.get(r.table_id),mode:r.mode},rawEntries(r.id))}));
@@ -242,6 +293,7 @@ export function openStore(path) {
       run('DELETE FROM rounds WHERE id=?',r.id);
     }
     function dropTable(t){
+      assertNotSettled(exists('sessions',t.session_id));
       archive('game_tables',t);preserveId('game_tables');preserveNumber('game_tables','session_id',t.session_id);
       for(const r of all('SELECT * FROM rounds WHERE table_id=?',t.id))dropRound(r);
       for(const o of all('SELECT * FROM operations WHERE table_id=?',t.id))archive('operations',o);
@@ -249,9 +301,10 @@ export function openStore(path) {
       run('DELETE FROM game_tables WHERE id=?',t.id);
     }
     function dropSession(s){
+      assertNotSettled(s);
       archive('sessions',s);preserveId('sessions');preserveNumber('sessions','club_id',s.club_id);
       for(const t of all('SELECT * FROM game_tables WHERE session_id=?',s.id))dropTable(t);
-      for(const kind of ['chip_adjustments','operations','historical_imports']){
+      for(const kind of ['settlements','chip_adjustments','operations','historical_imports']){
         for(const o of all('SELECT * FROM '+kind+' WHERE session_id=?',s.id))archive(kind,o);
         run('DELETE FROM '+kind+' WHERE session_id=?',s.id);
       }
@@ -306,6 +359,7 @@ export function openStore(path) {
     // Keep existing sessions and their IDs. Only move a later session's conflicting display number.
     if(b.renumberExisting===true)for(const row of all('SELECT * FROM sessions WHERE club_id=?',club.id)){
       if(numbers.has(row.number)&&row.date>lastDate){
+        assertNotSettled(row);
         const newNumber=++next;run('UPDATE sessions SET number=? WHERE id=?',newNumber,row.id);
         run('INSERT INTO operations(session_id,action,payload) VALUES(?,?,?)',row.id,'historical-renumber',JSON.stringify({old:row.number,new:newNumber}));renumbered++;
       }
@@ -360,7 +414,7 @@ export function openStore(path) {
         invariant(typeof b.rankFrame==='boolean'&&Number.isInteger(b.rankGroupSize)&&b.rankGroupSize>=2&&b.rankGroupSize<=20,'順位の区切り人数は2〜20人です。');
         run('UPDATE app_settings SET rank_frame=?,rank_group_size=? WHERE id=1',b.rankFrame?1:0,b.rankGroupSize);return {ok:true};
       }
-      const match=path.match(/^\/api\/(groups|members|clubs|sessions|tables|rounds)(?:\/(\d+))?(?:\/(void|restore|close|chips|reopen))?$/);
+      const match=path.match(/^\/api\/(groups|members|clubs|sessions|tables|rounds)(?:\/(\d+))?(?:\/(void|restore|close|chips|reopen|settlement|settlement-close))?$/);
       invariant(match,'対象が見つかりません。',404);
       const [,kind,idStr,action]=match,id=idStr?Number(idStr):null;
       if(method==='DELETE'&&id&&!action)return deleteRecord(kind,id,b);
@@ -392,6 +446,11 @@ export function openStore(path) {
           const rid=addRow('rounds',['table_id','number','mode','request_id'],[table.id,n,b.mode,b.requestId]);
           saveEntries(rid,entries);revision(rid,1,'create');return {id:rid,number:n};
         }
+      }
+      if(method==='PUT'&&id&&!action&&kind==='members'){
+        exists('members',id);
+        invariant(typeof b.inactive==='boolean','会員の状態が不正です。');
+        run('UPDATE members SET inactive=? WHERE id=?',b.inactive?1:0,id);return {id};
       }
       if(method==='PUT'&&id&&!action&&kind==='groups'){
         const group=exists('user_groups',id);
@@ -431,18 +490,21 @@ export function openStore(path) {
       if(method==='POST'&&kind==='sessions'&&id&&action==='close'){
         const session=exists('sessions',id);
         invariant(!session.closed,'すでに終了しています。',409);
-        run('UPDATE game_tables SET closed=1,closed_at=CURRENT_TIMESTAMP WHERE session_id=? AND closed=0',id);
+        invariant(!get('SELECT 1 FROM game_tables WHERE session_id=? AND closed=0',id),'先にすべての卓を個別に締めてください。',409);
         run('UPDATE sessions SET closed=1,closed_at=CURRENT_TIMESTAMP WHERE id=?',id);
         run('INSERT INTO operations(session_id,action,payload) VALUES(?,?,?)',id,'session-close-manual','{}');
         return {id,sessionClosed:true};
       }
       if(method==='POST'&&kind==='sessions'&&id&&action==='reopen'){
         const session=exists('sessions',id);
+        assertNotSettled(session);
         invariant(!!session.closed,'すでに開催中です。',409);
         invariant(!get('SELECT 1 FROM sessions WHERE club_id=? AND closed=0',session.club_id),'同じ会に開催中の会期があります。',409);
-        run('UPDATE sessions SET closed=0,closed_at=NULL WHERE id=?',id);
+        const previous=all('SELECT * FROM settlements WHERE session_id=?',id);
+        run('DELETE FROM settlements WHERE session_id=?',id);
+        run('UPDATE sessions SET closed=0,closed_at=NULL,settlement_version=settlement_version+1 WHERE id=?',id);
         run('UPDATE game_tables SET closed=0,closed_at=NULL WHERE session_id=?',id);
-        run('INSERT INTO operations(session_id,action,payload) VALUES(?,?,?)',id,'session-reopen','{}');
+        run('INSERT INTO operations(session_id,action,payload) VALUES(?,?,?)',id,'session-reopen',JSON.stringify({previousSettlements:previous}));
         return {id};
       }
       if(method==='POST'&&kind==='tables'&&id&&action==='reopen'){
@@ -451,6 +513,31 @@ export function openStore(path) {
         run('UPDATE game_tables SET closed=0,closed_at=NULL WHERE id=?',id);
         run('INSERT INTO operations(session_id,table_id,action,payload) VALUES(?,?,?,?)',session.id,id,'table-reopen','{}');
         return {id};
+      }
+      if(method==='POST'&&kind==='sessions'&&id&&action==='settlement'){
+        const ledger=scoreClosedLedger(id,b);
+        const memberId=positive(b.memberId),entry=ledger.entries.find(e=>e.memberId===memberId);
+        invariant(entry,'この会期の参加者ではありません。',409);
+        invariant(typeof b.paid==='boolean','精算状態が不正です。');
+        // Require the amount the operator actually saw, even on an old tab.
+        invariant(b.amountMilli===entry.amountMilli,'精算額が変わりました。再表示してください。',409);
+        const note=b.note??'';
+        invariant(typeof note==='string'&&note.length<=200,'精算メモは200文字以内です。');
+        const previous=get('SELECT * FROM settlements WHERE session_id=? AND member_id=?',id,memberId);
+        invariant((previous?.paid_at??null)===(b.previousPaidAt??null),'他の端末で精算状態が変わりました。再表示してください。',409);
+        if(b.paid)run(`INSERT INTO settlements(session_id,member_id,amount_milli,note,paid_at) VALUES(?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+          ON CONFLICT(session_id,member_id) DO UPDATE SET amount_milli=excluded.amount_milli,note=excluded.note,paid_at=excluded.paid_at`,id,memberId,entry.amountMilli,note.trim());
+        else run('DELETE FROM settlements WHERE session_id=? AND member_id=?',id,memberId);
+        run('INSERT INTO operations(session_id,action,payload) VALUES(?,?,?)',id,'settlement-update',JSON.stringify({memberId,amountMilli:entry.amountMilli,paid:b.paid,note:note.trim(),previous}));
+        return {id};
+      }
+      if(method==='POST'&&kind==='sessions'&&id&&action==='settlement-close'){
+        const ledger=scoreClosedLedger(id,b);
+        invariant(ledger.entries.every(e=>e.paid),'全参加者の精算を完了してから締めてください。',409);
+        invariant(b.confirm==='精算締め','確認欄に「精算締め」と入力してください。');
+        run('UPDATE sessions SET settled_at=CURRENT_TIMESTAMP WHERE id=?',id);
+        run('INSERT INTO operations(session_id,action,payload) VALUES(?,?,?)',id,'settlement-close',JSON.stringify(ledger.entries));
+        return {id,settlementClosed:true};
       }
       if(method==='POST'&&kind==='sessions'&&id&&action==='chips'){
         const session=parse(exists('sessions',id));
@@ -463,7 +550,7 @@ export function openStore(path) {
         const v=old.version+1;
         if(method==='PUT'&&!action){
           invariant(!old.voided,'取消済みの記録は復元してから訂正してください。',409);
-          saveEntries(id,checkedEntries(old.table_id,b.entries,b.mode));
+          saveEntries(id,checkedEntries(old.table_id,b.entries,b.mode,rawEntries(id).map(e=>e.memberId)));
           run('UPDATE historical_round_sources SET review_reason=? WHERE round_id=?','',id);
           run('UPDATE rounds SET mode=?,version=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',b.mode,v,id);revision(id,v,'edit');return {id,version:v};
         }

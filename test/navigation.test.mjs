@@ -62,3 +62,25 @@ test('STATS keeps historical selection and details separate from current results
   assert.equal(run('sessionId'),11);
   assert.match(app.innerHTML,/卓1/);
 });
+
+test('latest closed session offers settlement, final close and inactive candidates are read-only/filtered',()=>{
+  const {app,run,load}=launch();
+  const old=session(11,1,'2025-01-01',true),latest=session(22,2,'2026-01-01',true);
+  const ledger={version:0,blocked:'',entries:[{memberId:1,amountMilli:1500000,paid:true,note:'PayPay',paidAt:'2026-01-01'},{memberId:2,amountMilli:-1500000,paid:false,note:'',paidAt:null}]};
+  const data=fixture([{...old,settlement:ledger},{...latest,settlement:ledger}]);
+  data.members[0].inactive=1;
+  load(data);
+  assert.match(app.innerHTML,/精算済みにする/);
+  assert.match(app.innerHTML,/PayPay/);
+  assert.match(app.innerHTML,/disabled>精算締め/);
+  load({...data,sessions:[{...old,settlement:ledger},{...latest,settlement:ledger,settled_at:'2026-12-01'}]});
+  assert.match(app.innerHTML,/精算締め完了/);
+  assert.doesNotMatch(app.innerHTML,/data-form="settlement"/);
+  const active={...latest,closed:false};
+  const live=fixture([active]);live.members[0].inactive=1;
+  live.members.push({id:5,group_id:1,member_no:'0005',name:'選手5'});
+  load(live);run("setView('entry')");
+  assert.doesNotMatch(app.innerHTML,/<option value="1"[^>]*>0001 選手1/);
+  assert.match(app.innerHTML,/<option value="5"[^>]*>0005 選手5/);
+  run("setView('record')");assert.match(app.innerHTML,/選手1/);
+});

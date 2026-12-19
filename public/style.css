@@ -84,3 +84,17 @@ textarea{font:inherit;width:100%;max-width:100%;min-width:0;border:1px solid #bd
   .current-score-table th{font-size:11px}
   .current-score-table .member-id,.current-score-table .chip-count{font-size:10px}
 }
+.tag.settling{color:#845817;background:#fff0cc}
+.settlement-list{margin-top:12px}
+.settlement-person{padding:10px 0;border-bottom:1px solid var(--line)}
+.settlement-person strong{overflow-wrap:anywhere}
+.settlement-form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;margin-top:8px;align-items:center}
+.settlement-form input{height:38px;font-size:16px}
+.settlement-form .form-error{grid-column:1/-1}
+.settlement-note{overflow-wrap:anywhere}
+.member-row .row{justify-content:flex-end;gap:4px}
+@media(max-width:480px){
+  .settlement-form{grid-template-columns:minmax(0,1fr)}
+  .settlement-form .row{justify-content:flex-end}
+  .member-row{grid-template-columns:40px minmax(0,1fr) auto;padding:5px 4px;gap:5px}
+}

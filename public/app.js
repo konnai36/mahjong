@@ -26,7 +26,8 @@ const num=(v,max=3,unit='')=>`<span class="${v>0?'positive':v<0?'negative':''}">
 const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const openSessions=()=>state.sessions.filter(s=>!s.closed);
 const titleOf=s=>`第${s.number}回${s.title?' · '+s.title:''}`;
-const status=s=>s.closed?'<span class="tag closed">終了</span>':'<span class="tag opened">開催中</span>';
+const statusText=s=>s.settled_at?'精算締め完了':s.closed?'スコア締め・精算待ち':'開催中';
+const status=s=>`<span class="tag ${s.settled_at?'closed':s.closed?'settling':'opened'}">${statusText(s)}</span>`;
 const gameTypeLabel=t=>({east:'東風戦','east-south':'東南戦',unspecified:'未指定'}[t.game_type]??'未指定');
 const tableRate=(s,t)=>t?.rate_override??s.config.rate;
 const groupRules=()=>byId(state.groups,club()?.group_id);
@@ -109,28 +110,28 @@ function renderManage(){
   return `${head('設定','会・開催回・ユーザーグループ・標準ルールを管理します。')}
   <section class="panel gap"><h2>全体設定</h2><form class="stack" data-form="global"><div class="fields"><label class="check"><input name="rankFrame" type="checkbox"${checked(state.settings.rankFrame)}>ランキングに赤枠を表示</label><label>赤枠の人数<input name="rankGroupSize" type="number" min="2" max="20" value="${state.settings.rankGroupSize}" required></label></div>${errSlot()}<div><button class="secondary">全体設定を保存</button></div></form></section>
   <div class="manage-grid gap"><section class="panel column"><h2>ユーザーグループ</h2>
-    ${state.groups.length?state.groups.map(g=>`<div class="group-box"><div class="panel-head"><h3>${esc(g.name)}</h3>${deleteBtn('groups',g.id,g.name)}</div><div class="member-list">${state.members.filter(m=>m.group_id===g.id).map(m=>`<div class="member-row"><span class="member-number">${esc(m.member_no)}</span><strong>${esc(m.name)}</strong>${deleteBtn('members',m.id,memberLabel(m))}</div>`).join('')||'<p class="muted">メンバー未登録</p>'}</div>
+    ${state.groups.length?state.groups.map(g=>`<div class="group-box"><div class="panel-head"><h3>${esc(g.name)}</h3>${state.clubs.some(c=>c.group_id===g.id&&state.sessions.some(s=>s.club_id===c.id&&s.settled_at))?'':deleteBtn('groups',g.id,g.name)}</div><div class="member-list">${state.members.filter(m=>m.group_id===g.id).map(m=>`<div class="member-row"><span class="member-number">${esc(m.member_no)}</span><strong>${esc(m.name)} ${m.inactive?'<span class="tag closed">無効</span>':''}</strong><div class="row"><button class="secondary compact" data-member-state="${m.id}" data-inactive="${m.inactive?'false':'true'}">${m.inactive?'有効化':'無効化'}</button>${deleteBtn('members',m.id,memberLabel(m))}</div></div>`).join('')||'<p class="muted">メンバー未登録</p>'}</div>
       <form data-form="member" data-id="${g.id}" class="stack gap"><label>メンバーを追加<input name="name" maxlength="80" placeholder="例：Aさん" required></label><label>会員番号（空欄で自動採番）<input name="memberNo" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="0033"></label>${errSlot()}<button class="secondary">追加</button></form><details class="gap"><summary>名簿を一括登録</summary><form class="stack" data-form="roster-import" data-id="${g.id}"><label>名簿JSONファイル<input type="file" name="file" accept=".json,application/json" required></label><p class="muted">会員番号と氏名を照合し、確認後に登録します。</p>${errSlot()}<button class="secondary">内容を確認して取込</button></form></details>
     <details class="gap"><summary>会則を編集</summary><form data-form="group-rules" data-id="${g.id}" class="stack"><label>グループ名<input name="name" maxlength="80" value="${esc(g.name)}" required></label><label>会則名<input name="rulesTitle" maxlength="100" value="${esc(g.rules_title||'')}"></label><label>会則本文<textarea name="rulesText" rows="14" maxlength="20000">${esc(g.rules_text||'')}</textarea></label>${errSlot()}<button class="secondary">会則を保存</button><button class="secondary" type="button" data-apply-rules="${g.id}">2025/6/28版の会則を設定</button></form></details></div>`).join(''):'<p class="muted">最初にユーザーグループを作成してください。</p>'}
     <form data-form="group" class="stack"><label>新規グループ名<input name="name" maxlength="80" placeholder="例：麻雀仲間" required></label>${errSlot()}<button class="primary">グループを作成</button></form>
   </section>
   <section class="panel column"><h2>会の設定</h2>
-    ${state.clubs.map(c=>`<details><summary>${esc(c.name)}</summary><p class="muted">グループ：${esc(byId(state.groups,c.group_id)?.name)}</p>${configTags(c.config)}<form class="stack gap" data-form="club-edit" data-id="${c.id}"><label>会の名前<input name="name" maxlength="80" value="${esc(c.name)}" required></label>${settings(c.config)}${errSlot()}<button class="secondary">標準ルールを保存</button><p class="muted">作成済みの開催回には反映されません。</p></form><div class="gap">${deleteBtn('clubs',c.id,c.name)}</div></details>`).join('')}
+    ${state.clubs.map(c=>`<details><summary>${esc(c.name)}</summary><p class="muted">グループ：${esc(byId(state.groups,c.group_id)?.name)}</p>${configTags(c.config)}<form class="stack gap" data-form="club-edit" data-id="${c.id}"><label>会の名前<input name="name" maxlength="80" value="${esc(c.name)}" required></label>${settings(c.config)}${errSlot()}<button class="secondary">標準ルールを保存</button><p class="muted">作成済みの開催回には反映されません。</p></form><div class="gap">${state.sessions.some(s=>s.club_id===c.id&&s.settled_at)?'':deleteBtn('clubs',c.id,c.name)}</div></details>`).join('')}
     ${state.groups.length?`<details${state.clubs.length?'':' open'}><summary>新しい会を作成</summary><form class="stack" data-form="club"><label>会の名前<input name="name" maxlength="80" placeholder="例：土曜麻雀会" required></label><label>ユーザーグループ<select name="groupId">${options(state.groups,0,g=>g.name)}</select></label>${settings(defaults())}${errSlot()}<button class="primary">会を作成</button></form></details>`:'<p class="muted">ユーザーグループを作成すると会を登録できます。</p>'}
   </section></div>
   <section class="panel gap"><h2>開催回の設定</h2>
   ${club()?`<h3>${esc(club().name)}</h3>
-    ${sessions().map(s=>`<details class="gap"><summary>${esc(titleOf(s))} · ${esc(s.date)} ${s.closed?'（終了）':'（開催中）'}</summary>
+    ${sessions().map(s=>`<details class="gap"><summary>${esc(titleOf(s))} · ${esc(s.date)} ${status(s)}</summary>
     ${configTags(s.config)}
-    <div class="row gap">${s.closed?`<button class="primary" data-session-reopen="${s.id}">会期を再開</button>`:`<button class="danger" data-session-close="${s.id}">会期を終了</button>`}${deleteBtn('sessions',s.id,titleOf(s))}</div>
-    ${state.tables.filter(t=>t.session_id===s.id).map(t=>`<div class="row spread gap"><span>${esc(labelOf(t))} · ${t.closed?'締め済':'受付中'}</span><div class="row">${!s.closed&&t.closed?`<button class="secondary compact" data-table-reopen="${t.id}">卓を再開</button>`:''}${deleteBtn('tables',t.id,labelOf(t))}</div></div>${!s.closed&&!t.closed?`<details class="gap"><summary>卓の設定</summary><form class="stack" data-form="table-edit" data-id="${t.id}"><label>卓名<input name="label" maxlength="80" value="${esc(t.label)}"></label>${tableOptionsForm(t)}${errSlot()}<button class="secondary">卓の設定を保存</button></form></details>`:''}`).join('')}
-    ${!s.closed?`<form class="stack gap" data-form="session-edit" data-id="${s.id}"><label>開催日<input name="date" type="date" value="${esc(s.date)}" required></label><label>開催名（任意）<input name="title" maxlength="80" value="${esc(s.title)}"></label>${settings(s.config)}${errSlot()}<button class="secondary">開催情報を保存</button><p class="muted">半荘登録後はルールを変更できません。</p></form>`:'<p class="muted gap">再開すると記録の訂正ができます。</p>'}</details>`).join('')}
-    ${sessions().some(s=>!s.closed)?'<p class="alert gap">開催中の会期があります。最後の卓を締めると会期が終了します。</p>':`<details class="gap" open><summary>＋ 新しい会期を開始</summary><form class="stack" data-form="session"><label>開催日<input type="date" name="date" value="${today()}" required></label><label>開催名（任意）<input name="title" maxlength="80" placeholder="例：忘年麻雀"></label>${settings(club().config)}${errSlot()}<button class="primary">会期を開始</button></form></details>`}`:'<p class="muted">会を作成してください。</p>'}</section>
+    <div class="row gap">${s.settled_at?'':s.closed?`<button class="secondary" data-session-reopen="${s.id}">スコア締め解除</button>`:`<button class="danger" data-session-close="${s.id}" ${state.tables.some(t=>t.session_id===s.id&&!t.closed)?'disabled':''}>スコア締め</button>`}${s.settled_at?'':deleteBtn('sessions',s.id,titleOf(s))}</div>
+    ${state.tables.filter(t=>t.session_id===s.id).map(t=>`<div class="row spread gap"><span>${esc(labelOf(t))} · ${t.closed?'締め済':'受付中'}</span><div class="row">${!s.closed&&t.closed?`<button class="secondary compact" data-table-reopen="${t.id}">卓を再開</button>`:''}${s.closed||t.closed?'':deleteBtn('tables',t.id,labelOf(t))}</div></div>${!s.closed&&!t.closed?`<details class="gap"><summary>卓の設定</summary><form class="stack" data-form="table-edit" data-id="${t.id}"><label>卓名<input name="label" maxlength="80" value="${esc(t.label)}"></label>${tableOptionsForm(t)}${errSlot()}<button class="secondary">卓の設定を保存</button></form></details>`:''}`).join('')}
+    ${!s.closed?`<form class="stack gap" data-form="session-edit" data-id="${s.id}"><label>開催日<input name="date" type="date" value="${esc(s.date)}" required></label><label>開催名（任意）<input name="title" maxlength="80" value="${esc(s.title)}"></label>${settings(s.config)}${errSlot()}<button class="secondary">開催情報を保存</button><p class="muted">半荘登録後はルールを変更できません。</p></form>`:s.settled_at?'<p class="muted gap">精算締め済み。修正・再開・削除はできません。</p>':'<p class="muted gap">スコア締め解除で記録を訂正できます。</p>'}${s.closed&&!s.settled_at&&s.id!==preferredSession(sessions())?.id?settlementPanel(s,true):''}</details>`).join('')}
+    ${sessions().some(s=>!s.closed)?'<p class="alert gap">開催中の会期があります。最後の卓を締めるとスコア締めになります。</p>':`<details class="gap" open><summary>＋ 新しい会期を開始</summary><form class="stack" data-form="session"><label>開催日<input type="date" name="date" value="${today()}" required></label><label>開催名（任意）<input name="title" maxlength="80" placeholder="例：忘年麻雀"></label>${settings(club().config)}${errSlot()}<button class="primary">会期を開始</button></form></details>`}`:'<p class="muted">会を作成してください。</p>'}</section>
   ${club()?`<section class="panel gap"><h2>過去成績の移行</h2><form class="stack" data-form="history-import"><p class="muted">対象：${esc(club().name)}。名簿取込後、変換済みの過去成績JSONを選びます。要確認半荘は原本の数値で保存し、訂正まで集計対象外です。</p><label>成績JSONファイル<input type="file" name="file" accept=".json,application/json" required></label>${errSlot()}<button class="secondary">内容を確認して取込</button></form></section>`:''}`;
 }
 function sessionPicker(){
   const ss=scope==='year'?sessions().filter(s=>s.date.startsWith(rankYear+'-')):sessions();
-  return `<details class="panel"><summary>開催回一覧（${ss.length}回）</summary><div class="session-list">${ss.map(s=>`<button class="session-item ${scope==='session'&&s.id===sessionId?'selected':''}" data-session="${s.id}">${esc(titleOf(s))}<span>${esc(s.date)} · ${s.closed?'終了':'開催中'}</span></button>`).join('')}</div></details>`;
+  return `<details class="panel"><summary>開催回一覧（${ss.length}回）</summary><div class="session-list">${ss.map(s=>`<button class="session-item ${scope==='session'&&s.id===sessionId?'selected':''}" data-session="${s.id}">${esc(titleOf(s))}<span>${esc(s.date)} · ${statusText(s)}</span></button>`).join('')}</div></details>`;
 }
 function tableTabs(){
   return `<div class="table-tabs">${tables().map(t=>`<button class="table-tab ${t.id===tableId&&(view==='entry'||!showAllRecords)?'active':''}" data-table="${t.id}">${esc(labelOf(t))}${t.closed?' · 締め済':''}</button>`).join('')}</div>`;
@@ -152,10 +153,21 @@ function roundRecords(heading=true){
   return `<div class="panel-head">${heading?'<h3>卓別・半荘の記録</h3>':''}${t?'<button class="secondary compact" data-export="rounds">CSV</button>':''}</div><div class="row"><button class="table-tab ${showAllRecords?'active':''}" data-all-tables>全卓</button>${tableTabs()}</div>
   ${showAllRecords?tables().map(t=>`<div class="gap"><h3>${esc(labelOf(t))} · ${t.closed?'締め済':'記録受付中'}</h3>${state.rounds.filter(r=>r.table_id===t.id).reverse().map(roundCard).join('')||'<p class="muted">まだ記録がありません。</p>'}</div>`).join('')||'<p class="muted">卓がありません。</p>':t?`<p class="muted">${esc(labelOf(t))}　${t.closed?'締め済':'記録受付中'}</p>${rounds().length?[...rounds()].reverse().map(roundCard).join(''):'<p class="muted">まだ記録がありません。</p>'}`:'<p class="muted">卓がありません。</p>'}`;
 }
+function settlementPanel(s,editable=true){
+  if(!s?.closed||!s.settlement)return '';
+  const ledger=s.settlement,rows=[...ledger.entries].sort((a,b)=>b.amountMilli-a.amountMilli||a.memberId-b.memberId);
+  const paid=rows.filter(r=>r.paid).length,canEdit=editable&&!s.settled_at&&!ledger.blocked;
+  const complete=paid===rows.length;
+  return `<section class="panel settlement-panel"><div class="panel-head"><h2>精算${s.settled_at?'済み':''}</h2><strong>${paid} / ${rows.length}人</strong></div>
+    ${s.settled_at?`<p class="good">精算締め完了 · ${esc(s.settled_at)} UTC</p>`:ledger.blocked?`<p class="alert">${esc(ledger.blocked)}</p>`:'<p class="muted">プラスは受取り、マイナスは支払い。実際の受渡しを確認して精算済みにします。</p>'}
+    <div class="settlement-list">${rows.map(r=>`<article class="settlement-person"><div class="row spread"><strong>${esc(memberName(r.memberId))} <small class="muted">${memberNo(r.memberId)}</small></strong><strong>${num(r.amountMilli/1000,3,'円')}</strong><span class="tag ${r.paid?'opened':'settling'}">${r.paid?'精算済':'未精算'}</span></div>
+    ${canEdit?`<form data-form="settlement" data-id="${s.id}" data-member="${r.memberId}" data-amount="${r.amountMilli}" data-version="${ledger.version}" data-paid-at="${esc(r.paidAt??'')}" class="settlement-form"><input name="note" maxlength="200" aria-label="${esc(memberName(r.memberId))}の精算メモ（任意）" placeholder="メモ（現金・PayPayなど）" value="${esc(r.note)}"><div class="row"><button class="${r.paid?'secondary':'primary'} compact" name="paid" value="true">${r.paid?'メモ更新':'精算済みにする'}</button>${r.paid?'<button class="secondary compact" name="paid" value="false">取消</button>':''}</div>${errSlot()}</form>`:r.note?`<p class="muted settlement-note">${esc(r.note)}</p>`:''}</article>`).join('')||'<p class="muted">参加者の記録なし</p>'}</div>
+    ${canEdit?`<form data-form="settlement-close" data-id="${s.id}" data-version="${ledger.version}" class="stack gap"><p class="muted">${complete?'全員の精算を確認しました。締めると修正・再開・削除はできません。':'全員の精算完了後に締められます。'}</p>${errSlot()}<button class="primary wide" ${complete?'':'disabled'}>精算締め</button></form>`:''}</section>`;
+}
 function renderRecord(){
   const s=session();
   if(!s)return head('成績参照');
-  return `${head('成績参照')}<div class="column">${sessionSummary(s)}`+
+  return `${head('成績参照')}<div class="column">${sessionSummary(s)}${settlementPanel(s)}`+
     `<details class="panel current-details"${recordDetailsOpen?' open':''}><summary>卓別・半荘の記録</summary>${roundRecords(false)}</details></div>`;
 }
 function chipForm(s){
@@ -175,18 +187,19 @@ function renderEntry(){
     <details class="gap"><summary>卓の設定</summary><form class="stack" data-form="table-edit" data-id="${t.id}"><label>卓名<input name="label" maxlength="80" value="${esc(t.label)}"></label>${tableOptionsForm(t)}${errSlot()}<button class="secondary">卓の設定を保存</button></form></details>
     <hr class="line">${entryForm(s,t)}`:t?'<p class="alert gap">この卓は締め済みです。登録できません。</p>':''}
   </section>
-  ${t?`<section class="panel"><div class="panel-head"><h2>${esc(labelOf(t))}の記録</h2><div class="row"><button class="secondary compact" data-export="rounds">CSV</button>${deleteBtn('tables',t.id,labelOf(t))}</div></div>${rounds().length?[...rounds()].reverse().map(roundCard).join(''):'<p class="muted">まだ記録がありません。</p>'}</section>`:''}
+  ${t?`<section class="panel"><div class="panel-head"><h2>${esc(labelOf(t))}の記録</h2><div class="row"><button class="secondary compact" data-export="rounds">CSV</button>${s.closed||t.closed?'':deleteBtn('tables',t.id,labelOf(t))}</div></div>${rounds().length?[...rounds()].reverse().map(roundCard).join(''):'<p class="muted">まだ記録がありません。</p>'}</section>`:''}
   ${s.config.chips?`<section class="panel"><h2>会期のチップまとめ入力</h2><form class="stack" data-form="session-chips">${chipForm(s)||'<p class="muted">半荘を登録すると入力できます。</p>'}${errSlot()}<button class="secondary">チップを保存</button></form></section>`:''}
-  ${t&&!t.closed?`<section class="panel"><h2>卓を締める</h2><form class="stack" data-form="close"><p class="alert">締めるとこの卓への登録・訂正はできません。最後の卓であれば会期も終了します。チップを使用する場合は先に会期のチップを保存してください。</p>${errSlot()}<button class="danger">${esc(labelOf(t))}を締める</button></form></section>`:''}
+  ${t&&!t.closed?`<section class="panel"><h2>卓を締める</h2><form class="stack" data-form="close"><p class="alert">締めるとこの卓への登録・訂正はできません。最後の卓であればスコア締めとなり、成績参照で精算できます。チップを使用する場合は先に会期のチップを保存してください。</p>${errSlot()}<button class="danger">${esc(labelOf(t))}を締める</button></form></section>`:''}
   </div>`;
 }
 function entryForm(s,t){
-  if(members().length<s.config.players) return `<p class="alert">${s.config.players}人以上のメンバーが必要です。</p><button class="link" data-view="manage">メンバーを追加 →</button>`;
   const target=byId(rounds(),editId);
+  const allowed=members().filter(m=>!m.inactive||target?.entries.some(e=>e.memberId===m.id));
+  if(allowed.length<s.config.players) return `<p class="alert">${s.config.players}人以上の有効なメンバーが必要です。</p><button class="link" data-view="manage">メンバーを設定 →</button>`;
   const previous=[...rounds()].reverse().find(r=>!r.voided&&!r.review_reason);
   const source=target?.entries??previous?.entries??[];
   const count=s.config.players,mode=entryMode??target?.mode??s.config.mode,chips=false;
-  const rows=Array.from({length:count},(_,i)=>`<div class="score-input ${chips?'chipped':''}"><span class="seat">${'ABCD'[i]}</span><label><span>参加者</span><select name="member" required><option value="">選択</option>${options(members(),source[i]?.memberId,memberLabel)}</select></label><label><span>${mode==='raw'?'素点':'最終PT'}</span><input name="score" aria-label="${'ABCD'[i]}の点数" type="number" inputmode="decimal" step="${mode==='raw'?'1':'0.001'}" min="-1000000" max="1000000" value="${target?target.entries[i]?.score??'':''}" placeholder="${mode==='raw'?'25000':'0.0'}" required></label>${chips?`<label><span>チップ増減</span><input name="chip" type="number" inputmode="decimal" step="1" min="-10000" max="10000" value="${target?target.entries[i]?.chips??'':''}" placeholder="任意"></label>`:''}</div>`).join('');
+  const rows=Array.from({length:count},(_,i)=>`<div class="score-input ${chips?'chipped':''}"><span class="seat">${'ABCD'[i]}</span><label><span>参加者</span><select name="member" required><option value="">選択</option>${options(allowed,source[i]?.memberId,m=>memberLabel(m)+(m.inactive?'（無効・既存記録）':''))}</select></label><label><span>${mode==='raw'?'素点':'最終PT'}</span><input name="score" aria-label="${'ABCD'[i]}の点数" type="number" inputmode="decimal" step="${mode==='raw'?'1':'0.001'}" min="-1000000" max="1000000" value="${target?target.entries[i]?.score??'':''}" placeholder="${mode==='raw'?'25000':'0.0'}" required></label>${chips?`<label><span>チップ増減</span><input name="chip" type="number" inputmode="decimal" step="1" min="-10000" max="10000" value="${target?target.entries[i]?.chips??'':''}" placeholder="任意"></label>`:''}</div>`).join('');
   return `<form data-form="round" class="stack" id="round-form"><div class="panel-head"><h3>${target?`第${target.number}半荘の訂正`:`第${(rounds().at(-1)?.number??0)+1}半荘を入力`}</h3>${target?'<button class="secondary" type="button" data-cancel-edit>取消</button>':''}</div>
     <label>入力方式<select id="round-mode"><option value="raw"${mode==='raw'?' selected':''}>終了時の素点</option><option value="direct"${mode==='direct'?' selected':''}>最終ポイント</option></select></label>
     <p class="muted">${mode==='raw'?'終了時の素点を入力。合計 '+nfmt(s.config.start*count)+'点。 同点時は入力順で順位決定。':'オカ・ウマ調整済みのポイントを入力。合計0。'}</p>
@@ -270,7 +283,7 @@ function renderRanking(){
   const rs=applicableRounds(),rows=sortRanking(summarize(rs,applicableChips()));
   return `${head('STATS')}<div class="column"><section class="panel"><div class="fields"><label>集計対象<select id="scope"><option value="session"${scope==='session'?' selected':''}>開催回別</option><option value="year"${scope==='year'?' selected':''}>年間</option><option value="all"${scope==='all'?' selected':''}>会の全期間</option></select></label>${scope==='session'? `<label>開催回<select id="rank-session">${options(sessions(),sessionId,s=>titleOf(s)+'　'+s.date)}</select></label>`:scope==='year'?`<label>対象年<select id="rank-year">${years.map(y=>`<option value="${y}"${y===rankYear?' selected':''}>${y}年</option>`).join('')}</select></label>`:''}
   <label>ランキング指標<select id="rank-sort">${[['points','累計PT'],['avgPts','平均PT'],['top','トップ率'],['average','平均順位'],['played','半荘数']].map(([k,n])=>`<option value="${k}"${rankSort===k?' selected':''}>${n}</option>`).join('')}</select></label></div><div class="metrics"><div class="metric"><span>半荘</span><strong>${rs.length}</strong></div><div class="metric"><span>参加者</span><strong>${rows.length}</strong></div><div class="metric"><span>成績PT合計</span><strong>${nfmt(rows.reduce((a,r)=>a+r.points,0))}</strong></div></div></section>
-  ${scope==='session'?'':sessionPicker()}<section class="panel"><div class="panel-head"><h2>ランキング</h2><button class="secondary compact" data-export="summary">CSV</button></div>${summaryTable(rows,true)}</section>${scope==='session'&&session()?`<section class="panel">${configTags(session().config)}${viewRules()}<div class="gap">${roundRecords()}</div></section>`: ''}${memberStats(rows)}</div>`;
+  ${scope==='session'?'':sessionPicker()}<section class="panel"><div class="panel-head"><h2>ランキング</h2><button class="secondary compact" data-export="summary">CSV</button></div>${summaryTable(rows,true)}</section>${scope==='session'&&session()?`<section class="panel">${configTags(session().config)}${viewRules()}<div class="gap">${roundRecords()}</div></section>${settlementPanel(session(),false)}`: ''}${memberStats(rows)}</div>`;
 }
 function render(){
   if(view==='entry'&&(!session()||session().closed)){view='record';normalize();}
@@ -317,16 +330,25 @@ document.addEventListener('submit',async e=>{
       else{lastDraftId??=requestId();result=await api('/api/rounds','POST',{tableId,entries,mode,requestId:lastDraftId});}
       editId=null;entryMode=null;
     }
+    if(kind==='settlement'){
+      const paid=e.submitter?.value!=='false';
+      if(!paid&&!confirm('この参加者の精算済みを取り消しますか？'))return;
+      result=await api('/api/sessions/'+id+'/settlement','POST',{memberId:Number(f.dataset.member),amountMilli:Number(f.dataset.amount),version:Number(f.dataset.version),previousPaidAt:f.dataset.paidAt||null,paid,note:d.get('note')??''});
+    }
+    if(kind==='settlement-close'){
+      if(prompt('精算締め後は修正・再開・削除できません。確定するには「精算締め」と入力してください。')!=='精算締め')return;
+      result=await api('/api/sessions/'+id+'/settlement-close','POST',{version:Number(f.dataset.version),confirm:'精算締め'});
+    }
     if(kind==='session-chips'||kind==='close'){
       const chips=[...f.querySelectorAll('[name=closing-chip]')].filter(el=>el.value!=='').map(el=>({memberId:Number(el.dataset.member),chips:Number(el.value)}));
       if(kind==='session-chips')result=await api('/api/sessions/'+sessionId+'/chips','POST',{chips});
       if(kind==='close'){
-        if(!confirm(tables().filter(t=>!t.closed).length===1?'最後の卓を締め、会期を終了しますか？':'この卓を締めますか？'))return;
+        if(!confirm(tables().filter(t=>!t.closed).length===1?'最後の卓を締め、スコア締めにしますか？':'この卓を締めますか？'))return;
         result=await api('/api/tables/'+tableId+'/close','POST',{});
         if(result.sessionClosed){view='record';}else tableId=tables().find(t=>!t.closed&&t.id!==tableId)?.id??tableId;
       }
     }
-    await refresh();lastDraftId=null;toast(result?.sessionClosed?'会期が終了しました':'保存しました');
+    await refresh();lastDraftId=null;toast(result?.settlementClosed?'精算締めが完了しました':result?.sessionClosed?'スコア締めが完了しました':'保存しました');
   }catch(error){err.textContent=error.message;toast(error.message);}
   finally{busy=false;buttons.forEach(b=>b.disabled=false);}
 });
@@ -388,6 +410,11 @@ document.addEventListener('click',async e=>{
   if(b.dataset.export==='session')exportSummary(true);
   try{
     if(b.id==='refresh'){await refresh();toast('最新の記録に更新しました');}
+    if(b.dataset.memberState){
+      busy=true;b.disabled=true;
+      await api('/api/members/'+b.dataset.memberState,'PUT',{inactive:b.dataset.inactive==='true'});
+      await refresh();toast('会員の状態を変更しました');return;
+    }
     if(b.dataset.applyRules){
       if(!confirm('登録済みの会則を2025/6/28版で置き換えますか？'))return;
       busy=true;b.disabled=true;await api('/api/groups/'+b.dataset.applyRules,'PUT',{applyHouseRules:true});await refresh();toast('会則を設定しました');return;
@@ -401,7 +428,7 @@ document.addEventListener('click',async e=>{
       editId=null;lastDraftId=null;await refresh();toast('削除しました');return;
     }
     if(b.dataset.history)await showHistory(Number(b.dataset.history));
-    const life=b.dataset.sessionClose?['sessions',b.dataset.sessionClose,'close','すべての卓と会期を終了しますか？']:b.dataset.sessionReopen?['sessions',b.dataset.sessionReopen,'reopen','会期とすべての卓を再開しますか？']:b.dataset.tableReopen?['tables',b.dataset.tableReopen,'reopen','この卓を再開しますか？']:null;
+    const life=b.dataset.sessionClose?['sessions',b.dataset.sessionClose,'close','スコア締めしますか？']:b.dataset.sessionReopen?['sessions',b.dataset.sessionReopen,'reopen','スコア締めを解除しますか？全卓を再開し、精算済みチェックとメモを操作履歴に残してリセットします。すでに受渡し済みの金額は再確認してください。']:b.dataset.tableReopen?['tables',b.dataset.tableReopen,'reopen','この卓を再開しますか？']:null;
     if(life){
       if(!confirm(life[3]))return;
       busy=true;b.disabled=true;
@@ -417,5 +444,5 @@ document.addEventListener('click',async e=>{
     }
   }catch(error){toast(error.message);}finally{busy=false;b.disabled=false;}
 });
-setInterval(()=>{if(view==='record'&&!busy&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]'))refresh().catch(()=>{});},15000);
+setInterval(()=>{if(view==='record'&&!busy&&(!session()?.closed||session()?.settled_at)&&document.visibilityState==='visible'&&!document.querySelector('dialog[open]'))refresh().catch(()=>{});},15000);
 refresh().catch(e=>{app.textContent='読み込みに失敗しました。更新してください。 '+e.message;});

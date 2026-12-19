@@ -68,7 +68,9 @@ test('HTTP/SQLite: 会、開催回、卓、種別混在、訂正、チップ、�
   await req('/api/sessions/'+s+'/reopen','POST',{});
   await req('/api/rounds/'+round.id,'PUT',{mode:'raw',version:4,entries:raw.entries});
   await req('/api/settings','PUT',{rankFrame:false,rankGroupSize:6});
-  await req('/api/sessions/'+s+'/close','POST',{});
+  await req('/api/sessions/'+s+'/close','POST',{},409);
+  await req('/api/tables/'+ta+'/close','POST',{});
+  await req('/api/tables/'+tb+'/close','POST',{});
   const s2=(await req('/api/sessions','POST',{clubId:c,date:'2026-12-20'})).id;
   await req('/api/sessions/'+s+'/reopen','POST',{},409);
   await req('/api/groups','POST',{name:'無効'},403,{Origin:'https://evil.invalid'});
@@ -140,7 +142,7 @@ test('v1 existing DB is backed up and internal members remain stable during migr
   assert.equal(store.state().members[0].id,7);
   assert.equal(store.state().members[0].member_no,'0033');
   assert.match(store.state().groups[0].rules_text,/４人打ちルール/);
-  assert.equal(store.db.prepare('PRAGMA user_version').get().user_version,3);
+  assert.equal(store.db.prepare('PRAGMA user_version').get().user_version,4);
   store.close();
   const backup=readdirSync(root).find(n=>n.includes('.pre-v2-'));
   assert.ok(backup,'migration backup exists');
@@ -179,4 +181,59 @@ test('complete history preserves anomalous source rounds for review and later se
   s.mutate('PUT','/api/rounds/'+review.id,{mode:'direct',version:1,entries:es([30,10,-10,-30],s.state().members.slice(0,4).map(m=>m.id))});
   review=s.state().rounds.find(r=>r.id===review.id);assert.equal(review.review_reason,'');
   assert.equal(s.history(review.id).at(-1).payload.entries.length,5);
+});
+
+test('settlement lifecycle, precise amounts, inactive participants and immutable final close',async t=>{
+  const {openStore}=await import('../store.mjs');
+  const s=openStore(':memory:');t.after(()=>s.close());
+  const act=(method,path,b={})=>s.mutate(method,'/api/'+path,b);
+  const gid=act('POST','groups',{name:'Test'}).id;
+  const ids=['A','B','C','D','E'].map(name=>act('POST','members',{groupId:gid,name}).id);
+  const cid=act('POST','clubs',{groupId:gid,name:'Club',config:defaults()}).id;
+  const sid=act('POST','sessions',{clubId:cid,date:'2026-12-19'}).id;
+  const tid=act('POST','tables',{sessionId:sid,rateOverride:50}).id;
+  const raw={tableId:tid,mode:'direct',entries:es([30.001,9.999,-10,-30],ids.slice(0,4)),requestId:'settlement-round-1'};
+  const rid=act('POST','rounds',raw).id;
+  act('PUT','members/'+ids[0],{inactive:true});
+  assert.equal(s.state().members[0].inactive,1);
+  assert.throws(()=>act('POST','rounds',{...raw,requestId:'settlement-round-new'}),/インアクティブ/);
+  // Existing participant can be retained in historical corrections.
+  act('PUT','rounds/'+rid,{mode:'direct',version:1,entries:raw.entries});
+  assert.throws(()=>act('POST','sessions/'+sid+'/settlement-close',{version:0,confirm:'精算締め'}),/全卓/);
+  act('POST','sessions/'+sid+'/chips',{chips:[{memberId:ids[0],chips:2},{memberId:ids[1],chips:-2}]});
+  assert.equal(act('POST','tables/'+tid+'/close').sessionClosed,true);
+  let ledger=s.state().sessions[0].settlement;
+  assert.deepEqual(ledger.entries.map(e=>e.amountMilli),[1900050,99950,-500000,-1500000]);
+  assert.equal(ledger.entries[0].paid,false);
+  const payment=(e,extra={})=>act('POST','sessions/'+sid+'/settlement',{memberId:e.memberId,amountMilli:e.amountMilli,version:ledger.version,previousPaidAt:e.paidAt,paid:true,...extra});
+  assert.throws(()=>act('POST','sessions/'+sid+'/settlement-close',{version:0,confirm:'精算締め'}),/全参加者/);
+  assert.throws(()=>payment(ledger.entries[0],{amountMilli:1}),/精算額/);
+  payment(ledger.entries[0],{note:'PayPay'});
+  assert.throws(()=>payment(ledger.entries[0]),/他の端末/);
+  assert.equal(s.state().sessions[0].settlement.entries[0].note,'PayPay');
+  act('POST','sessions/'+sid+'/reopen');
+  assert.equal(s.db.prepare('SELECT COUNT(*) n FROM settlements').get().n,0);
+  assert.match(s.db.prepare("SELECT payload FROM operations WHERE action='session-reopen'").get().payload,/PayPay/);
+  act('POST','tables/'+tid+'/close');
+  assert.throws(()=>payment(ledger.entries[0]),/状態が変わりました/);
+  ledger=s.state().sessions[0].settlement;
+  assert.equal(ledger.version,1);
+  for(const e of ledger.entries)payment(e,{note:e.memberId===ids[0]?'現金':''});
+  ledger=s.state().sessions[0].settlement;
+  assert.ok(ledger.entries.every(e=>e.paid));
+  payment(ledger.entries[0],{paid:false});
+  assert.throws(()=>act('POST','sessions/'+sid+'/settlement-close',{version:1,confirm:'精算締め'}),/全参加者/);
+  ledger=s.state().sessions[0].settlement;payment(ledger.entries[0]);
+  assert.throws(()=>act('POST','sessions/'+sid+'/settlement-close',{version:1,confirm:'wrong'}),/確認欄/);
+  act('POST','sessions/'+sid+'/settlement-close',{version:1,confirm:'精算締め'});
+  assert.ok(s.state().sessions[0].settled_at);
+  for(const [method,path,b] of [
+    ['POST','sessions/'+sid+'/reopen',{}],['POST','sessions/'+sid+'/settlement',{version:1}],['POST','sessions/'+sid+'/chips',{chips:[]}],
+    ['PUT','sessions/'+sid,{config:defaults(),date:'2026-12-20'}],['POST','tables',{sessionId:sid}],['POST','tables/'+tid+'/reopen',{}],
+    ['PUT','rounds/'+rid,{version:2,mode:'direct',entries:raw.entries}],['DELETE','rounds/'+rid,{confirm:'削除',version:2}],
+    ['DELETE','tables/'+tid,{confirm:'削除'}],['DELETE','sessions/'+sid,{confirm:'削除'}],['DELETE','clubs/'+cid,{confirm:'削除'}],['DELETE','groups/'+gid,{confirm:'削除'}]
+  ])assert.throws(()=>act(method,path,b),e=>e.status===409);
+  assert.equal(s.state().rounds.length,1);assert.equal(s.state().members.length,5);
+  act('PUT','members/'+ids[0],{inactive:false});
+  assert.equal(s.state().members[0].inactive,0);
 });
