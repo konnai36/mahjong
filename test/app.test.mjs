@@ -142,7 +142,7 @@ test('v1 existing DB is backed up and internal members remain stable during migr
   assert.equal(store.state().members[0].id,7);
   assert.equal(store.state().members[0].member_no,'0033');
   assert.match(store.state().groups[0].rules_text,/４人打ちルール/);
-  assert.equal(store.db.prepare('PRAGMA user_version').get().user_version,4);
+  assert.equal(store.db.prepare('PRAGMA user_version').get().user_version,5);
   store.close();
   const backup=readdirSync(root).find(n=>n.includes('.pre-v2-'));
   assert.ok(backup,'migration backup exists');
@@ -236,4 +236,35 @@ test('settlement lifecycle, precise amounts, inactive participants and immutable
   assert.equal(s.state().rounds.length,1);assert.equal(s.state().members.length,5);
   act('PUT','members/'+ids[0],{inactive:false});
   assert.equal(s.state().members[0].inactive,0);
+});
+
+test('historical cumulative confirmation preserves source/ranks and validates zero sum, version and correct date',async t=>{
+  const {openStore}=await import('../store.mjs');const s=openStore(':memory:');t.after(()=>s.close());
+  const post=(path,b)=>s.mutate('POST','/api/'+path,b);
+  const gid=post('groups',{name:'Source'}).id;
+  const roster=Array.from({length:4},(_,i)=>({memberNo:String(i+1).padStart(4,'0'),name:'Member '+i}));
+  post('import/roster',{groupId:gid,members:roster,confirm:'取込'});
+  const cid=post('clubs',{groupId:gid,name:'Historical',config:defaults()}).id;
+  const entries=xs=>xs.map((points,i)=>({memberNo:roster[i].memberNo,points}));
+  const session={sourceKey:'balanced-fixture',number:1,date:'2026-10-17',config:{...defaults(),mode:'direct'},tables:[{rounds:[
+    {sourceRef:'A1',entries:entries([30,10,-10,-30])},
+    {sourceRef:'A2',entries:entries([20,-10,-5,-10])},
+    {sourceRef:'A3',entries:entries([-30,20,10,5])}
+  ]}]};
+  post('import/history',{clubId:cid,sessions:[],heldSessions:[{session,issues:[{kind:'round',sourceRef:'A2'},{kind:'round',sourceRef:'A3'}]}],confirm:'取込'});
+  let snapshot=s.state(),sid=snapshot.sessions[0].id;
+  const versions=snapshot.rounds.filter(r=>r.review_reason).map(r=>({id:r.id,version:r.version}));
+  assert.ok(snapshot.sessions[0].settlement.blocked);
+  const body={rounds:versions,date:'2026-10-21',confirm:'原本確定'};
+  assert.throws(()=>post('sessions/'+sid+'/confirm-history',{...body,rounds:versions.slice(0,1)}),/変更/);
+  assert.throws(()=>post('sessions/'+sid+'/confirm-history',{...body,confirm:'wrong'}),/確認欄/);
+  assert.equal(post('sessions/'+sid+'/confirm-history',body).confirmed,2);
+  snapshot=s.state();
+  assert.equal(snapshot.sessions[0].date,'2026-10-21');
+  assert.equal(snapshot.sessions[0].closed,1);assert.equal(snapshot.sessions[0].settled_at,null);
+  assert.equal(snapshot.sessions[0].settlement.blocked,'');
+  assert.deepEqual(snapshot.sessions[0].settlement.entries.map(e=>e.amountMilli),[1000000,1000000,-250000,-1750000]);
+  assert.ok(snapshot.rounds.filter(r=>r.review_reason).every(r=>r.confirmed_at&&r.entries.every(e=>e.rank===null)));
+  assert.deepEqual(snapshot.rounds[1].entries.map(e=>e.score),[20,-10,-5,-10]);
+  assert.throws(()=>post('sessions/'+sid+'/confirm-history',body),/ありません/);
 });

@@ -84,3 +84,15 @@ test('latest closed session offers settlement, final close and inactive candidat
   assert.match(app.innerHTML,/<option value="5"[^>]*>0005 選手5/);
   run("setView('record')");assert.match(app.innerHTML,/選手1/);
 });
+
+test('source-confirmed irregular rows contribute cumulative scores but not invented per-round ranks',()=>{
+  const {run,load}=launch();
+  const data=fixture([session(11,1,'2026-10-21',true)]);
+  data.rounds.push({id:100,table_id:11,number:2,mode:'direct',review_reason:'不整合',confirmed_at:'2026-12-19',entries:[{memberId:1,rank:null,points:7,chips:0,totalValue:350}]});
+  load(data);run("setView('ranking')");
+  assert.equal(run('applicableRounds().length'),2);
+  assert.equal(run('summarize(applicableRounds())[0].points'),37);
+  assert.equal(run('summarize(applicableRounds())[0].rankedPoints'),30);
+  assert.equal(run('summarize(applicableRounds())[0].count'),1);
+  assert.equal(run('summarize(applicableRounds())[0].first'),1);
+});

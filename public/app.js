@@ -16,6 +16,7 @@ const sessions=()=>state.sessions.filter(s=>s.club_id===clubId).sort(latestFirst
 const preferredSession=ss=>ss.find(s=>!s.closed)??ss[0]??null;
 const tables=()=>state.tables.filter(t=>t.session_id===sessionId);
 const rounds=()=>state.rounds.filter(r=>r.table_id===tableId);
+const counted=r=>!r.voided&&(!r.review_reason||r.confirmed_at);
 const members=()=>state.members.filter(m=>m.group_id===club()?.group_id);
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const selected=(a,b)=>Number(a)===Number(b)?' selected':'';
@@ -125,9 +126,16 @@ function renderManage(){
     ${configTags(s.config)}
     <div class="row gap">${s.settled_at?'':s.closed?`<button class="secondary" data-session-reopen="${s.id}">スコア締め解除</button>`:`<button class="danger" data-session-close="${s.id}" ${state.tables.some(t=>t.session_id===s.id&&!t.closed)?'disabled':''}>スコア締め</button>`}${s.settled_at?'':deleteBtn('sessions',s.id,titleOf(s))}</div>
     ${state.tables.filter(t=>t.session_id===s.id).map(t=>`<div class="row spread gap"><span>${esc(labelOf(t))} · ${t.closed?'締め済':'受付中'}</span><div class="row">${!s.closed&&t.closed?`<button class="secondary compact" data-table-reopen="${t.id}">卓を再開</button>`:''}${s.closed||t.closed?'':deleteBtn('tables',t.id,labelOf(t))}</div></div>${!s.closed&&!t.closed?`<details class="gap"><summary>卓の設定</summary><form class="stack" data-form="table-edit" data-id="${t.id}"><label>卓名<input name="label" maxlength="80" value="${esc(t.label)}"></label>${tableOptionsForm(t)}${errSlot()}<button class="secondary">卓の設定を保存</button></form></details>`:''}`).join('')}
-    ${!s.closed?`<form class="stack gap" data-form="session-edit" data-id="${s.id}"><label>開催日<input name="date" type="date" value="${esc(s.date)}" required></label><label>開催名（任意）<input name="title" maxlength="80" value="${esc(s.title)}"></label>${settings(s.config)}${errSlot()}<button class="secondary">開催情報を保存</button><p class="muted">半荘登録後はルールを変更できません。</p></form>`:s.settled_at?'<p class="muted gap">精算締め済み。修正・再開・削除はできません。</p>':'<p class="muted gap">スコア締め解除で記録を訂正できます。</p>'}${s.closed&&!s.settled_at&&s.id!==preferredSession(sessions())?.id?settlementPanel(s,true):''}</details>`).join('')}
+    ${!s.closed?`<form class="stack gap" data-form="session-edit" data-id="${s.id}"><label>開催日<input name="date" type="date" value="${esc(s.date)}" required></label><label>開催名（任意）<input name="title" maxlength="80" value="${esc(s.title)}"></label>${settings(s.config)}${errSlot()}<button class="secondary">開催情報を保存</button><p class="muted">半荘登録後はルールを変更できません。</p></form>`:s.settled_at?'<p class="muted gap">精算締め済み。修正・再開・削除はできません。</p>':'<p class="muted gap">スコア締め解除で記録を訂正できます。</p>'}${historicalConfirmForm(s)}${s.closed&&!s.settled_at&&s.id!==preferredSession(sessions())?.id?settlementPanel(s,true):''}</details>`).join('')}
     ${sessions().some(s=>!s.closed)?'<p class="alert gap">開催中の会期があります。最後の卓を締めるとスコア締めになります。</p>':`<details class="gap" open><summary>＋ 新しい会期を開始</summary><form class="stack" data-form="session"><label>開催日<input type="date" name="date" value="${today()}" required></label><label>開催名（任意）<input name="title" maxlength="80" placeholder="例：忘年麻雀"></label>${settings(club().config)}${errSlot()}<button class="primary">会期を開始</button></form></details>`}`:'<p class="muted">会を作成してください。</p>'}</section>
   ${club()?`<section class="panel gap"><h2>過去成績の移行</h2><form class="stack" data-form="history-import"><p class="muted">対象：${esc(club().name)}。名簿取込後、変換済みの過去成績JSONを選びます。要確認半荘は原本の数値で保存し、訂正まで集計対象外です。</p><label>成績JSONファイル<input type="file" name="file" accept=".json,application/json" required></label>${errSlot()}<button class="secondary">内容を確認して取込</button></form></section>`:''}`;
+}
+function historicalConfirmForm(s){
+  const ts=new Set(state.tables.filter(t=>t.session_id===s.id).map(t=>t.id));
+  const pending=state.rounds.filter(r=>ts.has(r.table_id)&&!r.voided&&r.source_ref&&r.review_reason&&!r.confirmed_at);
+  if(!s.closed||s.settled_at||!pending.length)return '';
+  const total=pending.flatMap(r=>r.entries).reduce((a,e)=>a+Math.round(e.score*1000),0);
+  return `<details class="gap"><summary>要確認原本の累計PTを確定（${pending.length}件）</summary><form class="stack" data-form="history-confirm" data-id="${s.id}"><p class="alert">原本の参加者別累計が正しいと確認できた場合のみ確定します。半荘ごとの順位・平均PT・半荘数は推定せず、累計PTと換算額だけに反映します。</p><p class="muted">対象記録の合計PT：${nfmt(total/1000)}</p><label>正しい開催日<input type="date" name="date" value="${esc(s.date)}" required></label>${pending.map(r=>`<p class="muted">${esc(r.source_ref)} · ${esc(r.review_reason)}</p>`).join('')}${errSlot()}<button class="secondary" ${total?'disabled':''}>原本確定</button></form></details>`;
 }
 function sessionPicker(){
   const ss=scope==='year'?sessions().filter(s=>s.date.startsWith(rankYear+'-')):sessions();
@@ -140,11 +148,11 @@ function currentScoreTable(rows,c){
   return rows.length?`<table class="current-score-table"><colgroup><col class="col-rank"><col><col class="col-games"><col class="col-pt"><col class="col-money"></colgroup><thead><tr><th>順位</th><th>参加者</th><th class="num">半荘</th><th class="num">PT</th><th class="num">換算額</th></tr></thead><tbody>${rows.map((r,i)=>`<tr class="${rankClass(i,rows.length)}"><td>${i+1}</td><td class="name">${esc(memberName(r.memberId))}<small class="member-id">${memberNo(r.memberId)}</small></td><td class="num">${r.count}</td><td class="num score-value">${num(r.points)}</td><td class="num">${num(r.value,3,'円')}${c.chips?`<small class="chip-count">チップ ${signed(r.chips,0)}枚</small>`:''}</td></tr>`).join('')}</tbody></table>`:'<p class="muted">集計対象の半荘がありません。</p>';
 }
 function sessionSummary(s){
-  const activeRounds=state.rounds.filter(r=>!r.voided&&!r.review_reason&&tables().some(t=>t.id===r.table_id));
+  const activeRounds=state.rounds.filter(r=>counted(r)&&tables().some(t=>t.id===r.table_id));
   const rows=summarize(activeRounds,state.chips.filter(c=>c.session_id===s.id));
   return `<section class="panel current-session"><div class="panel-head"><div><p class="eyebrow">${esc(s.date)}${s.closed?' · 最終開催回':''}</p><h2>${esc(titleOf(s))} ${status(s)}</h2></div>${s.closed?'':'<button class="primary" data-view="entry">成績登録</button>'}</div>
     <p class="muted">卓 ${tables().filter(t=>!t.closed).length}/${tables().length}（未締め/全体） · ${activeRounds.length}半荘 · ${rows.length}人</p>
-    ${state.rounds.some(r=>r.review_reason&&tables().some(t=>t.id===r.table_id))?'<p class="alert gap">要確認の半荘は集計対象外です。</p>':''}
+    ${state.rounds.some(r=>r.review_reason&&!r.confirmed_at&&tables().some(t=>t.id===r.table_id))?'<p class="alert gap">要確認の半荘は集計対象外です。</p>':''}
     <div class="gap">${currentScoreTable(rows,s.config)}</div>
   </section>`;
 }
@@ -171,7 +179,7 @@ function renderRecord(){
     `<details class="panel current-details"${recordDetailsOpen?' open':''}><summary>卓別・半荘の記録</summary>${roundRecords(false)}</details></div>`;
 }
 function chipForm(s){
-  const rs=state.rounds.filter(r=>!r.voided&&!r.review_reason&&tables().some(t=>t.id===r.table_id));
+  const rs=state.rounds.filter(r=>counted(r)&&tables().some(t=>t.id===r.table_id));
   const ids=[...new Set(rs.flatMap(r=>r.entries.map(e=>e.memberId)))];
   const values=state.chips.filter(c=>c.session_id===s.id);
   if(!s.config.chips||!ids.length)return '';
@@ -215,7 +223,7 @@ function resultTable(entries,config){
   return `<div class="table-scroll"><table class="mobile-rows result-table"><thead><tr><th>順位</th><th>参加者</th><th class="num">${config.mode==='raw'?'素点':'入力PT'}</th><th class="num">成績PT</th><th class="num">換算額</th></tr></thead><tbody>${[...entries].sort((a,b)=>a.rank-b.rank).map(e=>`<tr><td data-label="順位"><span class="rank ${e.rank===1?'first':''}">${e.rank}</span></td><td class="name" data-label="参加者"><small>${memberNo(e.memberId)}</small> ${esc(memberName(e.memberId))}</td><td class="num" data-label="${config.mode==='raw'?'素点':'入力PT'}">${nfmt(e.score)}</td><td class="num" data-label="成績PT">${num(e.points)}</td><td class="num" data-label="換算額">${num(e.totalValue,3,'円')}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function reviewTable(r){
-  return `<p class="alert">要確認・集計対象外：${esc(r.review_reason)} 原本の点数は変更していません。訂正後にランキングへ反映されます。</p><div class="table-scroll"><table class="mobile-rows"><thead><tr><th>会員</th><th>原本PT</th></tr></thead><tbody>${r.entries.map(e=>`<tr><td data-label="会員">${esc(memberNo(e.memberId)+' '+memberName(e.memberId))}</td><td data-label="原本PT">${num(e.score)}</td></tr>`).join('')}</tbody></table></div>`;
+  return `<p class="alert">${r.confirmed_at?'原本確定・累計PTのみ反映（半荘別順位は集計対象外）：':'要確認・集計対象外：'}${esc(r.review_reason)} 原本の点数は変更していません。</p><div class="table-scroll"><table class="mobile-rows"><thead><tr><th>会員</th><th>原本PT</th></tr></thead><tbody>${r.entries.map(e=>`<tr><td data-label="会員">${esc(memberNo(e.memberId)+' '+memberName(e.memberId))}</td><td data-label="原本PT">${num(e.score)}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function roundCard(r){
   const editable=view==='entry'&&!session().closed&&!gameTable().closed;
@@ -235,16 +243,16 @@ function scopedSessions(){return scope==='all'?sessions():scope==='year'?session
 function applicableRounds(){
   const ss=scopedSessions();
   const ids=new Set(state.tables.filter(t=>ss.some(s=>s.id===t.session_id)).map(t=>t.id));
-  return state.rounds.filter(r=>!r.voided&&!r.review_reason&&ids.has(r.table_id));
+  return state.rounds.filter(r=>counted(r)&&ids.has(r.table_id));
 }
 function summarize(rs,adjustments=[]){
   const map=new Map();
   for(const r of rs)for(const e of r.entries){
-    if(!map.has(e.memberId))map.set(e.memberId,{memberId:e.memberId,count:0,first:0,rank:0,points:0,chips:0,value:0,places:[0,0,0,0]});
-    const a=map.get(e.memberId);a.count++;a.first+=e.rank===1?1:0;a.rank+=e.rank;a.places[e.rank-1]++;a.points+=e.points;a.chips+=e.chips;a.value+=e.totalValue;
+    if(!map.has(e.memberId))map.set(e.memberId,{memberId:e.memberId,count:0,first:0,rank:0,points:0,rankedPoints:0,chips:0,value:0,places:[0,0,0,0]});
+    const a=map.get(e.memberId);if(Number.isInteger(e.rank)){a.count++;a.first+=e.rank===1?1:0;a.rank+=e.rank;a.places[e.rank-1]++;a.rankedPoints+=e.points;}a.points+=e.points;a.chips+=e.chips;a.value+=e.totalValue;
   }
   for(const e of adjustments){
-    if(!map.has(e.member_id))map.set(e.member_id,{memberId:e.member_id,count:0,first:0,rank:0,points:0,chips:0,value:0,places:[0,0,0,0]});
+    if(!map.has(e.member_id))map.set(e.member_id,{memberId:e.member_id,count:0,first:0,rank:0,points:0,rankedPoints:0,chips:0,value:0,places:[0,0,0,0]});
     const a=map.get(e.member_id),c=byId(state.sessions,e.session_id).config;a.chips+=e.chips;a.value+=e.chips*c.chipRate;
   }
   return [...map.values()].sort((a,b)=>b.points-a.points||a.memberId-b.memberId);
@@ -256,22 +264,22 @@ function rankClass(i,n){
   return 'rank-frame'+(i%size===0?' frame-top':'')+(i%size===size-1||i===n-1?' frame-bottom':'');
 }
 function sortRanking(rows){
-  const key={points:r=>r.points,avgPts:r=>r.count?r.points/r.count:-Infinity,top:r=>r.count?r.first/r.count:-Infinity,average:r=>r.count?-r.rank/r.count:-Infinity,played:r=>r.count}[rankSort]??(r=>r.points);
+  const key={points:r=>r.points,avgPts:r=>r.count?r.rankedPoints/r.count:-Infinity,top:r=>r.count?r.first/r.count:-Infinity,average:r=>r.count?-r.rank/r.count:-Infinity,played:r=>r.count}[rankSort]??(r=>r.points);
   return [...rows].sort((a,b)=>key(b)-key(a)||b.points-a.points||a.memberId-b.memberId);
 }
 function summaryTable(rows,advanced=false){
-  return rows.length?`<div class="table-scroll"><table class="mobile-rows ranking-table"><thead><tr><th>順位</th><th>参加者</th><th class="num">半荘数</th><th class="num">平均順位</th><th class="num">トップ率</th><th class="num">成績PT</th><th class="num">チップ</th><th class="num">換算額</th></tr></thead><tbody>${rows.map((r,i)=>`<tr class="${rankClass(i,rows.length)}"><td class="rank-cell" data-label="順位">${i+1}</td><td class="name" data-label="参加者"><small>${memberNo(r.memberId)}</small> ${esc(memberName(r.memberId))}</td><td class="num" data-label="半荘数">${r.count}</td><td class="num" data-label="平均順位">${r.count?(r.rank/r.count).toFixed(2):'—'}</td><td class="num" data-label="トップ率">${r.count?(r.first/r.count*100).toFixed(1)+'%':'—'}</td><td class="num score-value" data-label="成績PT">${num(r.points)}</td><td class="num" data-label="チップ">${num(r.chips,0)}</td><td class="num" data-label="換算額">${num(r.value,3,'円')}</td></tr>`).join('')}</tbody></table></div><p class="summary-note">${advanced?'選択した指標順。':'成績PT順。'} 換算額は各開催回の設定を使用。取消済み・要確認記録は除外。</p>`:'<p class="muted">集計対象の半荘がありません。</p>';
+  return rows.length?`<div class="table-scroll"><table class="mobile-rows ranking-table"><thead><tr><th>順位</th><th>参加者</th><th class="num">半荘数</th><th class="num">平均順位</th><th class="num">トップ率</th><th class="num">成績PT</th><th class="num">チップ</th><th class="num">換算額</th></tr></thead><tbody>${rows.map((r,i)=>`<tr class="${rankClass(i,rows.length)}"><td class="rank-cell" data-label="順位">${i+1}</td><td class="name" data-label="参加者"><small>${memberNo(r.memberId)}</small> ${esc(memberName(r.memberId))}</td><td class="num" data-label="半荘数">${r.count}</td><td class="num" data-label="平均順位">${r.count?(r.rank/r.count).toFixed(2):'—'}</td><td class="num" data-label="トップ率">${r.count?(r.first/r.count*100).toFixed(1)+'%':'—'}</td><td class="num score-value" data-label="成績PT">${num(r.points)}</td><td class="num" data-label="チップ">${num(r.chips,0)}</td><td class="num" data-label="換算額">${num(r.value,3,'円')}</td></tr>`).join('')}</tbody></table></div><p class="summary-note">${advanced?'選択した指標順。':'成績PT順。'} 換算額は各開催回の設定を使用。取消済み・未確定の要確認記録は除外。原本確定分は累計PT・換算額のみ反映（個人半荘数・順位・平均PTは除外）。</p>`:'<p class="muted">集計対象の半荘がありません。</p>';
 }
 function memberStats(rows){
   if(!rows.length)return '';
   const r=rows.find(r=>r.memberId===statsMember)??rows[0];statsMember=r.memberId;
   const ss=scopedSessions(),history=ss.map(s=>{
     const ts=new Set(state.tables.filter(t=>t.session_id===s.id).map(t=>t.id));
-    const result=summarize(state.rounds.filter(r=>!r.voided&&!r.review_reason&&ts.has(r.table_id)),state.chips.filter(c=>c.session_id===s.id)).find(x=>x.memberId===r.memberId);
+    const result=summarize(state.rounds.filter(r=>counted(r)&&ts.has(r.table_id)),state.chips.filter(c=>c.session_id===s.id)).find(x=>x.memberId===r.memberId);
     return result?{...result,s}:null;
   }).filter(Boolean).reverse();
   return `<section class="panel"><h2>個人成績</h2><label>会員<select id="stats-member">${options(rows.map(x=>({id:x.memberId,name:memberName(x.memberId),member_no:memberNo(x.memberId)})),r.memberId,memberLabel)}</select></label>
-    <div class="metrics"><div class="metric"><span>成績PT</span><strong>${signed(r.points)}</strong></div><div class="metric"><span>平均PT</span><strong>${r.count?signed(r.points/r.count,2):'—'}</strong></div><div class="metric"><span>半荘数</span><strong>${r.count}</strong></div></div>
+    <div class="metrics"><div class="metric"><span>成績PT</span><strong>${signed(r.points)}</strong></div><div class="metric"><span>平均PT</span><strong>${r.count?signed(r.rankedPoints/r.count,2):'—'}</strong></div><div class="metric"><span>半荘数</span><strong>${r.count}</strong></div></div>
     <h3>順位の分布</h3>${r.places.map((n,i)=>`<div class="distribution"><span>${i+1}位</span><progress value="${n}" max="${r.count||1}"></progress><span>${n}回 / ${r.count?(n/r.count*100).toFixed(1):0}%</span></div>`).join('')}
     <h3 class="gap">開催回別成績</h3><div class="history-list">${history.map(h=>`<div class="history-item"><span>${esc(h.s.date)} · 第${h.s.number}回</span><span>${h.count}半荘</span><strong>${num(h.points)}</strong></div>`).join('')}</div>
   </section>`;
@@ -330,6 +338,12 @@ document.addEventListener('submit',async e=>{
       else{lastDraftId??=requestId();result=await api('/api/rounds','POST',{tableId,entries,mode,requestId:lastDraftId});}
       editId=null;entryMode=null;
     }
+    if(kind==='history-confirm'){
+      const s=byId(state.sessions,id),ts=new Set(state.tables.filter(t=>t.session_id===id).map(t=>t.id));
+      const records=state.rounds.filter(r=>ts.has(r.table_id)&&!r.voided&&r.source_ref&&r.review_reason&&!r.confirmed_at);
+      if(prompt('原本の各参加者累計を確認しましたか？確定するには「原本確定」と入力してください。')!=='原本確定')return;
+      result=await api('/api/sessions/'+id+'/confirm-history','POST',{confirm:'原本確定',date:d.get('date'),rounds:records.map(r=>({id:r.id,version:r.version}))});
+    }
     if(kind==='settlement'){
       const paid=e.submitter?.value!=='false';
       if(!paid&&!confirm('この参加者の精算済みを取り消しますか？'))return;
@@ -385,11 +399,11 @@ function csv(rows){
 function exportRounds(){
   const rows=[['会','開催回','開催日','卓','半荘','状態','入力方式','会員番号','参加者','入力点','順位','成績PT','点数換算額（円）']];
   const subset=(view==='record'||view==='ranking')&&showAllRecords?state.rounds.filter(r=>tables().some(t=>t.id===r.table_id)):rounds();
-  for(const r of subset)for(const e of r.entries)rows.push([club().name,session().number,session().date,byId(state.tables,r.table_id).number,r.number,r.review_reason?'要確認':r.voided?'取消':'有効',r.mode==='raw'?'素点':'最終PT',memberNo(e.memberId),memberName(e.memberId),e.score,e.rank,e.points,e.totalValue]);
+  for(const r of subset)for(const e of r.entries)rows.push([club().name,session().number,session().date,byId(state.tables,r.table_id).number,r.number,r.voided?'取消':r.confirmed_at?'原本確定・累計PTのみ':r.review_reason?'要確認':'有効',r.mode==='raw'?'素点':'最終PT',memberNo(e.memberId),memberName(e.memberId),e.score,e.rank,e.points,e.totalValue]);
   csv(rows);
 }
 function exportSummary(isSession=false){
-  csv([['会員番号','参加者','半荘数','平均順位','トップ率','成績PT','チップ増減','換算額（円）'],...summarize(isSession?state.rounds.filter(r=>!r.voided&&!r.review_reason&&tables().some(t=>t.id===r.table_id)):applicableRounds(),isSession?state.chips.filter(c=>c.session_id===sessionId):applicableChips()).map(r=>[memberNo(r.memberId),memberName(r.memberId),r.count,(r.rank/r.count).toFixed(3),(r.first/r.count*100).toFixed(2)+'%',r.points,r.chips,r.value])]);
+  csv([['会員番号','参加者','半荘数','平均順位','トップ率','成績PT','チップ増減','換算額（円）'],...summarize(isSession?state.rounds.filter(r=>counted(r)&&tables().some(t=>t.id===r.table_id)):applicableRounds(),isSession?state.chips.filter(c=>c.session_id===sessionId):applicableChips()).map(r=>[memberNo(r.memberId),memberName(r.memberId),r.count,r.count?(r.rank/r.count).toFixed(3):'',r.count?(r.first/r.count*100).toFixed(2)+'%':'',r.points,r.chips,r.value])]);
 }
 async function showHistory(id){
   const rs=await api('/api/rounds/'+id+'/history'),r=byId(state.rounds,id);

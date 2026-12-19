@@ -101,6 +101,15 @@ export function openStore(path) {
         PRAGMA user_version=4;`);
     });
   }
+  // v5: source-level confirmation of historical totals, without inventing per-game ranks.
+  if(get('PRAGMA user_version').user_version<5){
+    if(path!==':memory:'){
+      const backup=path+'.pre-v5-'+new Date().toISOString().replace(/[:.]/g,'-')+'.bak';
+      db.prepare('VACUUM INTO ?').run(backup);
+      console.log('Pre-v5 SQLite backup created:',backup);
+    }
+    tx(()=>db.exec('ALTER TABLE historical_round_sources ADD COLUMN confirmed_at TEXT; PRAGMA user_version=5;'));
+  }
   // Numbers 0001–0032 are reserved for the supplied historical roster.
   // Internal identifiers and ordinary display sequences are never reused after deletion.
   function seq(key,floor=0){
@@ -203,12 +212,15 @@ export function openStore(path) {
   function settlementLedger(session){
     const scores=new Map();
     function add(id,milli){scores.set(id,(scores.get(id)??0)+milli);}
-    const rs=all(`SELECT r.id,r.mode,t.rate_override,h.review_reason FROM rounds r JOIN game_tables t ON t.id=r.table_id
+    const rs=all(`SELECT r.id,r.mode,t.rate_override,h.review_reason,h.confirmed_at FROM rounds r JOIN game_tables t ON t.id=r.table_id
       LEFT JOIN historical_round_sources h ON h.round_id=r.id WHERE t.session_id=? AND r.voided=0`,session.id);
-    const reviewCount=rs.filter(r=>r.review_reason).length;
+    const reviewCount=rs.filter(r=>r.review_reason&&!r.confirmed_at).length;
     for(const r of rs.filter(r=>!r.review_reason)){
       const c={...session.config,rate:r.rate_override??session.config.rate,mode:r.mode};
       for(const e of calculate(c,rawEntries(r.id)))add(e.memberId,e.adjustedRaw*c.rate);
+    }
+    for(const r of rs.filter(r=>r.review_reason&&r.confirmed_at)){
+      for(const e of rawEntries(r.id))add(e.memberId,Math.round(e.score*1000)*(r.rate_override??session.config.rate));
     }
     const chips=all('SELECT * FROM chip_adjustments WHERE session_id=?',session.id);
     const orphanChips=chips.some(e=>!scores.has(e.member_id));
@@ -242,7 +254,7 @@ export function openStore(path) {
       const sessions=all('SELECT * FROM sessions ORDER BY date DESC,number DESC').map(r=>{const s=parse(r);return {...s,settlement:s.closed?settlementLedger(s):null};});
       const tables=all('SELECT * FROM game_tables ORDER BY number');
       const configByTable=new Map(tables.map(t=>[t.id,tableConfig(sessions.find(s=>s.id===t.session_id),t)]));
-      const rounds=all('SELECT r.id,r.table_id,r.number,r.mode,r.version,r.voided,r.created_at,r.updated_at,h.source_ref,h.review_reason FROM rounds r LEFT JOIN historical_round_sources h ON h.round_id=r.id ORDER BY r.number').map(r=>({...r,voided:!!r.voided,entries:r.review_reason?rawEntries(r.id).map(e=>({...e,rank:null,points:e.score,chips:0,totalValue:null})):calculate({...configByTable.get(r.table_id),mode:r.mode},rawEntries(r.id))}));
+      const rounds=all('SELECT r.id,r.table_id,r.number,r.mode,r.version,r.voided,r.created_at,r.updated_at,h.source_ref,h.review_reason,h.confirmed_at FROM rounds r LEFT JOIN historical_round_sources h ON h.round_id=r.id ORDER BY r.number').map(r=>({...r,voided:!!r.voided,entries:r.review_reason?rawEntries(r.id).map(e=>({...e,rank:null,points:e.score,chips:0,totalValue:r.confirmed_at?Math.round(e.score*1000)*configByTable.get(r.table_id).rate/1000:null})):calculate({...configByTable.get(r.table_id),mode:r.mode},rawEntries(r.id))}));
       const chips=all('SELECT * FROM chip_adjustments ORDER BY member_id'),settings=get('SELECT rank_frame AS rankFrame,rank_group_size AS rankGroupSize FROM app_settings WHERE id=1');
       db.exec('COMMIT');
       return {groups,members,clubs,sessions,tables,rounds,chips,settings:{rankFrame:!!settings.rankFrame,rankGroupSize:settings.rankGroupSize}};
@@ -414,7 +426,7 @@ export function openStore(path) {
         invariant(typeof b.rankFrame==='boolean'&&Number.isInteger(b.rankGroupSize)&&b.rankGroupSize>=2&&b.rankGroupSize<=20,'順位の区切り人数は2〜20人です。');
         run('UPDATE app_settings SET rank_frame=?,rank_group_size=? WHERE id=1',b.rankFrame?1:0,b.rankGroupSize);return {ok:true};
       }
-      const match=path.match(/^\/api\/(groups|members|clubs|sessions|tables|rounds)(?:\/(\d+))?(?:\/(void|restore|close|chips|reopen|settlement|settlement-close))?$/);
+      const match=path.match(/^\/api\/(groups|members|clubs|sessions|tables|rounds)(?:\/(\d+))?(?:\/(void|restore|close|chips|reopen|settlement|settlement-close|confirm-history))?$/);
       invariant(match,'対象が見つかりません。',404);
       const [,kind,idStr,action]=match,id=idStr?Number(idStr):null;
       if(method==='DELETE'&&id&&!action)return deleteRecord(kind,id,b);
@@ -514,6 +526,32 @@ export function openStore(path) {
         run('INSERT INTO operations(session_id,table_id,action,payload) VALUES(?,?,?,?)',session.id,id,'table-reopen','{}');
         return {id};
       }
+      if(method==='POST'&&kind==='sessions'&&id&&action==='confirm-history'){
+        const session=parse(exists('sessions',id));
+        assertNotSettled(session);
+        invariant(session.closed&&get('SELECT 1 FROM historical_imports WHERE session_id=?',id),'スコア締め済みの移行会期のみ対象です。',409);
+        invariant(!get('SELECT 1 FROM settlements WHERE session_id=?',id),'精算チェックが登録済みです。スコア締め解除で再確認してください。',409);
+        invariant(b.confirm==='原本確定','確認欄に「原本確定」と入力してください。');
+        const pending=all(`SELECT r.id,r.mode,r.version,h.source_ref,t.rate_override FROM rounds r JOIN game_tables t ON t.id=r.table_id JOIN historical_round_sources h ON h.round_id=r.id WHERE t.session_id=? AND r.voided=0 AND h.review_reason<>'' AND h.confirmed_at IS NULL ORDER BY r.id`,id);
+        invariant(pending.length>0,'確定対象の要確認記録がありません。',409);
+        invariant(Array.isArray(b.rounds)&&JSON.stringify(b.rounds.map(r=>[r.id,r.version]).sort((a,b)=>a[0]-b[0]))===JSON.stringify(pending.map(r=>[r.id,r.version])),'原本の記録が変更されています。再表示してください。',409);
+        let milliPT=0,milliYen=0;
+        for(const r of pending){
+          invariant(r.mode==='direct','調整済みポイントの原本のみ対象です。');
+          for(const e of rawEntries(r.id)){
+            const milli=Math.round(e.score*1000);
+            invariant(Number.isSafeInteger(milli)&&Math.abs(e.score*1000-milli)<1e-7,'原本PTの精度が不正です。');
+            milliPT+=milli;milliYen+=milli*(r.rate_override??session.config.rate);
+          }
+        }
+        invariant(milliPT===0&&milliYen===0,'要確認記録の累計PTまたは換算額の合計が0ではありません。',409);
+        const date=dateOf(b.date??session.date);
+        invariant(!get('SELECT 1 FROM sessions WHERE club_id=? AND date=? AND id<>?',session.club_id,date,id),'開催日が既存会期と重複しています。',409);
+        for(const r of pending)run('UPDATE historical_round_sources SET confirmed_at=CURRENT_TIMESTAMP WHERE round_id=?',r.id);
+        run('UPDATE sessions SET date=?,settlement_version=settlement_version+1 WHERE id=?',date,id);
+        run('INSERT INTO operations(session_id,action,payload) VALUES(?,?,?)',id,'historical-confirm',JSON.stringify({previousDate:session.date,date,rounds:pending.map(r=>({id:r.id,sourceRef:r.source_ref,entries:rawEntries(r.id)}))}));
+        return {id,confirmed:pending.length};
+      }
       if(method==='POST'&&kind==='sessions'&&id&&action==='settlement'){
         const ledger=scoreClosedLedger(id,b);
         const memberId=positive(b.memberId),entry=ledger.entries.find(e=>e.memberId===memberId);
@@ -551,7 +589,7 @@ export function openStore(path) {
         if(method==='PUT'&&!action){
           invariant(!old.voided,'取消済みの記録は復元してから訂正してください。',409);
           saveEntries(id,checkedEntries(old.table_id,b.entries,b.mode,rawEntries(id).map(e=>e.memberId)));
-          run('UPDATE historical_round_sources SET review_reason=? WHERE round_id=?','',id);
+          run('UPDATE historical_round_sources SET review_reason=?,confirmed_at=NULL WHERE round_id=?','',id);
           run('UPDATE rounds SET mode=?,version=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',b.mode,v,id);revision(id,v,'edit');return {id,version:v};
         }
         if(method==='POST'&&['void','restore'].includes(action)){
