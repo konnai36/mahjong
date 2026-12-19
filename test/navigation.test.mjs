@@ -180,3 +180,22 @@ test('only a blank D score is filled, with a matching total; manual D and three-
   // While D stays blank, changed A/B/C values produce the newly calculated D.
   assert.equal(actual(['31','10','-15','']).entries[3].score,-26);
 });
+
+test('sign toggle is available on all score and chip inputs; blank, zero and invalid inputs are unchanged',()=>{
+  const {app,run,load}=launch();
+  const data=fixture([session(11,1,'2026-12-19',false)]);
+  load(data);run("setView('entry')");
+  assert.equal((app.innerHTML.match(/aria-label="[ABCD]の点数の符号を反転"/g)||[]).length,4);
+  assert.equal((app.innerHTML.match(/data-toggle-sign/g)||[]).length,8);
+  assert.match(app.innerHTML,/<button type="button" class="sign-toggle" data-toggle-sign/);
+  const flip=(v,bad=false)=>JSON.parse(run(`(()=>{const i={value:${JSON.stringify(v)},validity:{badInput:${bad}}};return JSON.stringify([flipSign(i),i.value]);})()`));
+  assert.deepEqual(flip('25'),[true,'-25']);
+  assert.deepEqual(flip('-25'),[true,'25']);
+  assert.deepEqual(flip('25000'),[true,'-25000']);
+  assert.deepEqual(flip('0'),[false,'0']);
+  assert.deepEqual(flip(''),[false,'']);
+  assert.deepEqual(flip('12',true),[false,'12']);
+  assert.deepEqual(flip('abc'),[false,'abc']);
+  run("remember('mode','raw');render()");
+  assert.equal((app.innerHTML.match(/aria-label="[ABCD]の点数の符号を反転"/g)||[]).length,4);
+});

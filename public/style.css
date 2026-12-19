@@ -154,3 +154,16 @@ textarea{font:inherit;width:100%;max-width:100%;min-width:0;border:1px solid #bd
 .auto-score::placeholder{color:var(--green);opacity:1}
 .auto-score-note{margin:4px 0 0;font-size:12px;color:var(--green)}
 
+
+/* Sign reversal works with mobile numeric keyboards that omit a minus key. */
+.signed-field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.signed-control{display:grid;grid-template-columns:minmax(0,1fr) 42px;align-items:center;gap:4px;min-width:0}
+.signed-control input[type=number]{appearance:textfield;-moz-appearance:textfield}
+.signed-control input::-webkit-inner-spin-button,.signed-control input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.sign-toggle{display:grid;place-items:center;width:100%;min-width:0;height:45px;padding:0;border:1px solid #b7c9bf;border-radius:7px;background:#eef4ef;color:var(--green);font-weight:800;font-size:23px;line-height:1;touch-action:manipulation}
+.sign-toggle:active{background:#dbe9df}
+@media(max-width:780px){
+  .entry-main #round-form .score-input:not(.chipped){grid-template-columns:22px minmax(0,1fr) minmax(0,1.12fr)}
+  .signed-control{grid-template-columns:minmax(0,1fr) 38px;gap:3px}
+  .entry-main #round-form .sign-toggle{height:42px}
+}

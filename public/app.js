@@ -198,12 +198,23 @@ function renderRecord(){
   return `${head('成績参照')}<div class="column">${sessionSummary(s)}${settlementPanel(s)}`+
     `<details class="panel current-details"${recordDetailsOpen?' open':''}><summary>卓別・半荘の記録</summary>${roundRecords(false)}</details></div>`;
 }
+function signedField(id,label,input,description){
+  return `<div class="signed-field"><label for="${id}">${esc(label)}</label><div class="signed-control">${input}<button type="button" class="sign-toggle" data-toggle-sign aria-label="${esc(description)}の符号を反転" title="プラス・マイナス反転">±</button></div></div>`;
+}
+// A blank (including an inferred fourth score) stays blank, while zero stays zero.
+function flipSign(input){
+  if(!input||input.validity?.badInput||input.value.trim()==='')return false;
+  const n=Number(input.value);
+  if(!Number.isFinite(n)||n===0)return false;
+  input.value=String(-n);
+  return true;
+}
 function chipForm(s){
   const rs=state.rounds.filter(r=>counted(r)&&tables().some(t=>t.id===r.table_id));
   const ids=[...new Set(rs.flatMap(r=>r.entries.map(e=>e.memberId)))];
   const values=state.chips.filter(c=>c.session_id===s.id);
   if(!s.config.chips||!ids.length)return '';
-  return `<p class="muted">会期全体の各参加者のチップ増減累計を入力します（任意）。更新時は累計を上書き。合計0枚。</p><div class="fields">${ids.map(id=>`<label>${esc(memberName(id))}<input name="closing-chip" data-member="${id}" type="number" inputmode="decimal" step="1" min="-10000" max="10000" value="${values.find(c=>c.member_id===id)?.chips??''}" placeholder="0"></label>`).join('')}</div>`;
+  return `<p class="muted">会期全体の各参加者のチップ増減累計を入力します（任意）。更新時は累計を上書き。合計0枚。</p><div class="fields">${ids.map(id=>`${signedField('closing-chip-'+id,memberName(id),`<input id="closing-chip-${id}" name="closing-chip" data-member="${id}" type="number" inputmode="numeric" step="1" min="-10000" max="10000" value="${values.find(c=>c.member_id===id)?.chips??''}" placeholder="0">`,memberName(id)+'のチップ')}`).join('')}</div>`;
 }
 function entryHistory(s,t){
   const rs=rounds(),editable=!s.closed&&!t.closed;
@@ -242,7 +253,7 @@ function entryForm(s,t){
   const previous=[...rounds()].reverse().find(r=>!r.voided&&!r.review_reason);
   const source=target?.entries??previous?.entries??[];
   const count=s.config.players,mode=entryMode??target?.mode??preferredMode(),chips=false;
-  const rows=Array.from({length:count},(_,i)=>`<div class="score-input ${chips?'chipped':''}"><span class="seat">${'ABCD'[i]}</span><label><span>参加者</span><select name="member" required><option value="">選択</option>${options(allowed,source[i]?.memberId,m=>memberLabel(m)+(m.inactive?'（無効・既存記録）':''))}</select></label><label><span>${mode==='raw'?'素点':'最終PT'}</span><input name="score" aria-label="${'ABCD'[i]}の点数" type="number" inputmode="decimal" step="1" min="-1000000" max="1000000" value="${target?target.entries[i]?.score??'':''}" placeholder="${mode==='raw'?'25000':'0'}"${count===4&&i===3?'':' required'}></label>${chips?`<label><span>チップ増減</span><input name="chip" type="number" inputmode="decimal" step="1" min="-10000" max="10000" value="${target?target.entries[i]?.chips??'':''}" placeholder="任意"></label>`:''}</div>`).join('');
+  const rows=Array.from({length:count},(_,i)=>`<div class="score-input ${chips?'chipped':''}"><span class="seat">${'ABCD'[i]}</span><label><span>参加者</span><select name="member" required><option value="">選択</option>${options(allowed,source[i]?.memberId,m=>memberLabel(m)+(m.inactive?'（無効・既存記録）':''))}</select></label>${signedField('round-score-'+i,mode==='raw'?'素点':'最終PT',`<input id="round-score-${i}" name="score" aria-label="${'ABCD'[i]}の点数" type="number" inputmode="numeric" step="1" min="-1000000" max="1000000" value="${target?target.entries[i]?.score??'':''}" placeholder="${mode==='raw'?'25000':'0'}"${count===4&&i===3?'':' required'}>`,'ABCD'[i]+'の点数')}${chips?`<label><span>チップ増減</span><input name="chip" type="number" inputmode="decimal" step="1" min="-10000" max="10000" value="${target?target.entries[i]?.chips??'':''}" placeholder="任意"></label>`:''}</div>`).join('');
   return `<form data-form="round" class="stack" id="round-form"><div class="panel-head"><h3>${target?`第${target.number}半荘の訂正`:`第${(rounds().at(-1)?.number??0)+1}半荘を入力`}</h3>${target?'<button class="secondary" type="button" data-cancel-edit>取消</button>':''}</div>
     <label>入力方式<select id="round-mode"><option value="raw"${mode==='raw'?' selected':''}>終了時の素点</option><option value="direct"${mode==='direct'?' selected':''}>最終ポイント</option></select></label>
     <p class="muted">${mode==='raw'?'五捨六入で整数PTに換算（端数はトップで調整）':'最終PTは整数のみ'}</p>
@@ -464,6 +475,11 @@ async function showHistory(id){
 }
 document.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b||busy)return;
+  if(b.hasAttribute('data-toggle-sign')){
+    const input=b.closest('.signed-control')?.querySelector('input');
+    if(flipSign(input)&&input.name==='score')updateLive();
+    return;
+  }
   if(b.dataset.view)setView(b.dataset.view);
   if(b.dataset.session)chooseSession(b.dataset.session);
   if(b.dataset.table){if(view==='record')recordDetailsOpen=true;showAllRecords=false;chooseTable(b.dataset.table);}
